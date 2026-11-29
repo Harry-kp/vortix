@@ -206,24 +206,27 @@ pub fn parse_wg_conf(text: &str) -> Result<WgParsedProfile, ParseError> {
                             if entry.is_empty() {
                                 continue;
                             }
-                            match entry.parse::<Cidr>().ok() {
-                                Some(cidr) => {
-                                    if routes >= MAX_ROUTES {
-                                        return Err(ParseError::MalformedField {
-                                            field: "AllowedIPs",
-                                            detail: format!("profile exceeds {MAX_ROUTES} routes"),
-                                        });
-                                    }
-                                    routes += 1;
-                                    peer.allowed_ips.push(cidr);
-                                }
-                                None => {
-                                    tracing::warn!(
-                                        cidr = entry,
-                                        "dropping malformed AllowedIPs entry in [Peer]"
-                                    );
-                                }
+                            let host = |ip: std::net::IpAddr| {
+                                Cidr::new(ip, if ip.is_ipv4() { 32 } else { 128 })
+                            };
+                            let Some(cidr) = entry
+                                .parse::<Cidr>()
+                                .ok()
+                                .or_else(|| entry.parse().ok().and_then(host))
+                            else {
+                                return Err(ParseError::MalformedField {
+                                    field: "AllowedIPs",
+                                    detail: format!("`{entry}` is not an address or CIDR range"),
+                                });
+                            };
+                            if routes >= MAX_ROUTES {
+                                return Err(ParseError::MalformedField {
+                                    field: "AllowedIPs",
+                                    detail: format!("profile exceeds {MAX_ROUTES} routes"),
+                                });
                             }
+                            routes += 1;
+                            peer.allowed_ips.push(cidr);
                         }
                     } else if key.eq_ignore_ascii_case("Endpoint") {
                         // Endpoint may be `host:port`. We only capture
@@ -232,10 +235,14 @@ pub fn parse_wg_conf(text: &str) -> Result<WgParsedProfile, ParseError> {
                         if let Ok(addr) = value.parse::<SocketAddr>() {
                             peer.endpoint = Some(addr);
                         }
-                        if let Some((host, port)) = parse_endpoint_host(value) {
-                            peer.endpoint_host = Some(host);
-                            peer.endpoint_port = Some(port);
-                        }
+                        let Some((host, port)) = parse_endpoint_host(value) else {
+                            return Err(ParseError::MalformedField {
+                                field: "Endpoint",
+                                detail: format!("`{value}` is not host:port"),
+                            });
+                        };
+                        peer.endpoint_host = Some(host);
+                        peer.endpoint_port = Some(port);
                     } else if key.eq_ignore_ascii_case("PersistentKeepalive") {
                         peer.persistent_keepalive =
                             value.parse::<u16>().ok().filter(|seconds| *seconds > 0);
@@ -560,27 +567,34 @@ AllowedIPs = 10.0.0.0/8
         assert_eq!(peer.allowed_ips.len(), 1);
     }
 
+    /// `wg` reads a bare address as a host route and refuses anything else it
+    /// cannot parse, so neither is dropped quietly here.
     #[test]
-    fn malformed_allowed_ips_dropped_rest_preserved() {
-        let text = "\
-[Interface]
-PrivateKey = AAAA
-
-[Peer]
-PublicKey = BBBB
-AllowedIPs = 10.0.0/8, 192.168.0.0/16, bogus
-";
-        let p = parse_wg_conf(text).unwrap();
-        assert_eq!(p.peers.len(), 1);
-        let peer = &p.peers[0];
-        // Only the valid 192.168.0.0/16 should remain; `10.0.0/8` is a
-        // malformed IPv4 (3 octets) and `bogus` has no slash.
-        assert_eq!(peer.allowed_ips.len(), 1);
-        assert_eq!(
-            peer.allowed_ips[0].addr,
-            IpAddr::V4(Ipv4Addr::new(192, 168, 0, 0))
-        );
-        assert_eq!(peer.allowed_ips[0].prefix_len, 16);
+    fn allowed_ips_take_bare_addresses_and_refuse_garbage() {
+        let peer = |line: &str| parse_wg_conf(&format!("[Peer]\nPublicKey = B\n{line}\n"));
+        let routes = peer("AllowedIPs = 10.0.0.1, fd00::1, 192.168.0.0/16")
+            .unwrap()
+            .peers[0]
+            .allowed_ips
+            .clone();
+        let expected: Vec<Cidr> = ["10.0.0.1/32", "fd00::1/128", "192.168.0.0/16"]
+            .iter()
+            .map(|cidr| cidr.parse().unwrap())
+            .collect();
+        assert_eq!(routes, expected);
+        for line in [
+            "AllowedIPs = 10.0.0/8",
+            "AllowedIPs = 10.0.0.0/33",
+            "AllowedIPs = bogus",
+            "Endpoint = 192.0.2.1",
+            "Endpoint = 192.0.2.1:99999",
+        ] {
+            let error = peer(line).unwrap_err().to_string();
+            assert!(
+                error.contains(line.split(" = ").nth(1).unwrap()),
+                "{line}: {error}"
+            );
+        }
     }
 
     #[test]
