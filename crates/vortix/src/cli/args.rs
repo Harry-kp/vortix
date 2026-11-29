@@ -425,7 +425,7 @@ pub enum Commands {
 pub fn import_input(words: &[String]) -> Option<String> {
     match words {
         [path] => Some(path.clone()),
-        [first, server] if first.eq_ignore_ascii_case("netbird") => {
+        [first, server] if first.eq_ignore_ascii_case("netbird") && !server.trim().is_empty() => {
             Some(format!("{first} {server}"))
         }
         _ => None,
@@ -484,6 +484,11 @@ mod tests {
             panic!("expected Import");
         };
         assert_eq!(super::import_input(&file), None);
+        assert_eq!(
+            super::import_input(&["netbird".into(), " ".into()]),
+            None,
+            "an empty server is not the app's"
+        );
     }
 
     #[test]

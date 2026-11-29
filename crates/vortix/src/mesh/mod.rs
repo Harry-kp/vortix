@@ -315,6 +315,7 @@ fn profile_from_words_in(words: &str, root: &Path) -> Option<(MeshDriver, Result
         .into_iter()
         .find(|driver| first.eq_ignore_ascii_case(driver.slug()))?;
     let server_url = match words.next() {
+        Some(_) if words.next().is_some() => Err("a server URL has no spaces".to_string()),
         // A bare server name means its https address.
         Some(url) if url.contains("://") => Ok(url.to_string()),
         Some(host) => Ok(format!("https://{host}")),
@@ -1130,6 +1131,9 @@ mod tests {
             Some((MeshDriver::NetBird, "https://nb.corp.example".into()))
         );
         assert!(profile_from_words("netbird ftp://nb.corp").is_some_and(|(_, text)| text.is_err()));
+        assert!(
+            profile_from_words("netbird https://nb corp").is_some_and(|(_, text)| text.is_err())
+        );
         assert!(profile_from_words("work.conf").is_none());
         assert!(
             profile_from_words("NetBird").is_some(),
