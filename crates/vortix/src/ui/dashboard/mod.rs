@@ -261,9 +261,9 @@ fn render_overlays(frame: &mut Frame, app: &mut App) {
 
     if app.show_action_menu || app.show_bulk_menu {
         let (actions, title) = if app.show_bulk_menu {
-            (message::get_bulk_actions(), " Bulk Actions ")
+            (message::get_bulk_actions(), "Bulk Actions")
         } else {
-            (message::get_single_actions(&app.focused_panel), " Actions ")
+            (message::get_single_actions(&app.focused_panel), "Actions")
         };
 
         super::overlays::action_menu::render(frame, &actions, &mut app.action_menu_state, title);
@@ -655,6 +655,10 @@ mod overlay_tests {
         app.handle_message(crate::message::Message::OpenBulkMenu);
         let screen = render(&mut app);
         assert!(screen.contains("Disconnect All"), "{screen}");
+        assert!(
+            screen.contains("┌ Bulk Actions ─"),
+            "padded like every title: {screen}"
+        );
         for panel in [
             FocusedPanel::Logs,
             FocusedPanel::ConnectionDetails,
