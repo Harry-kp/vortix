@@ -65,6 +65,14 @@ impl MeshDriver {
         }
     }
 
+    /// The vendor's command and the arguments that print its version.
+    #[must_use]
+    pub const fn version_command(self) -> (&'static str, &'static [&'static str]) {
+        match self {
+            Self::NetBird => ("netbird", &["version"]),
+        }
+    }
+
     /// Every driver's profile extension, for messages: `.netbird`.
     #[must_use]
     pub fn extensions() -> String {

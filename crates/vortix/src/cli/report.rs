@@ -181,7 +181,7 @@ fn collect_report(config_dir: &Path, config_source: &str) -> ReportInfo {
         terminal_size,
         shell: std::env::var("SHELL").unwrap_or_else(|_| "unknown".to_string()),
         is_root: crate::platform::is_root(),
-        tools: collect_tool_statuses(),
+        tools: collect_tool_statuses(profile_counts.2 > 0),
         config_dir: crate::config::home_relative(config_dir),
         config_source: config_source.to_string(),
         config_toml_status,
@@ -249,13 +249,19 @@ fn get_os_info() -> String {
 
 // ── Tool status checks ─────────────────────────────────────────────────────
 
-fn collect_tool_statuses() -> Vec<ToolStatus> {
+fn collect_tool_statuses(mesh_profiles: bool) -> Vec<ToolStatus> {
     let mut tools = vec![
         check_tool("curl", &["--version"]),
         check_tool("wg-quick", &["--version"]),
         check_tool("wg", &["--version"]),
         check_tool("openvpn", &["--version"]),
     ];
+    if mesh_profiles {
+        for driver in crate::mesh::MeshDriver::ALL {
+            let (name, version_args) = driver.version_command();
+            tools.push(check_tool(name, version_args));
+        }
+    }
 
     let (firewall, version_args) = crate::platform::FIREWALL_TOOL;
     tools.push(check_tool(firewall, version_args));
@@ -746,6 +752,19 @@ mod tests {
             install_method_from_path("/some/random/path/vortix"),
             "binary"
         );
+    }
+
+    #[test]
+    fn mesh_tools_are_listed_only_for_mesh_profiles() {
+        let names = |mesh| -> Vec<&str> {
+            collect_tool_statuses(mesh)
+                .iter()
+                .map(|tool| tool.name)
+                .collect()
+        };
+        let mesh = crate::mesh::MeshDriver::NetBird.version_command().0;
+        assert!(names(true).contains(&mesh));
+        assert!(!names(false).contains(&mesh));
     }
 
     #[test]
