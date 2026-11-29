@@ -491,11 +491,7 @@ pub mod action {
     /// long link shows on one shortened line; `c` copies all of it.
     pub fn render(frame: &mut Frame, text: &str) {
         use super::confirm_dialog::{self, ConfirmDialogConfig};
-        let inner = usize::from(
-            WIDTH
-                .min(frame.area().width.saturating_sub(4))
-                .saturating_sub(2),
-        );
+        let inner = confirm_dialog::text_width(frame.area().width, WIDTH);
         let style = Style::default().fg(theme::current().text_primary);
         let mut body = vec![Line::from("")];
         for paragraph in text.lines() {
@@ -892,6 +888,12 @@ pub mod confirm_dialog {
         [("Y", action), ("N", "Cancel")]
     }
 
+    /// Columns a body line has in a dialog `width` wide on a `frame_width` terminal.
+    #[must_use]
+    pub fn text_width(frame_width: u16, width: u16) -> usize {
+        usize::from(width.min(frame_width.saturating_sub(4)).saturating_sub(4))
+    }
+
     /// Render a centered dialog with its two choices.
     pub fn render(frame: &mut Frame, config: ConfirmDialogConfig) {
         let area = frame.area();
@@ -916,7 +918,9 @@ pub mod confirm_dialog {
                     .add_modifier(Modifier::BOLD),
             ));
 
-        let inner = block.inner(overlay);
+        let inner = block
+            .inner(overlay)
+            .inner(ratatui::layout::Margin::new(1, 0));
         frame.render_widget(block, overlay);
 
         let yes_style = if config.confirm_selected {

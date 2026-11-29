@@ -276,8 +276,8 @@ fn render_delete_confirm(frame: &mut Frame, name: &str, confirm_selected: bool) 
 
     let dialog_w: u16 = 50;
     let prefix = "Are you sure you want to delete ";
-    let name_budget = usize::from(dialog_w)
-        .saturating_sub(4 + prefix.len() + 1)
+    let name_budget = confirm_dialog::text_width(frame.area().width, dialog_w)
+        .saturating_sub(prefix.len() + 1)
         .max(3);
     let truncated = crate::ui::helpers::truncate_to_width(name, name_budget);
 
@@ -391,11 +391,7 @@ fn render_switch_confirm(
 ) {
     use super::overlays::confirm_dialog::{self, ConfirmDialogConfig};
 
-    let inner_width = usize::from(
-        64_u16
-            .min(frame.area().width.saturating_sub(4))
-            .saturating_sub(2),
-    );
+    let inner_width = confirm_dialog::text_width(frame.area().width, 64);
     let current = app.profile_display_name(current_id);
     let fit = |text: &str, prefix: &str| {
         crate::ui::helpers::truncate_to_width(text, inner_width.saturating_sub(prefix.width()))
@@ -701,6 +697,43 @@ mod overlay_tests {
         let screen = render(&mut app);
         assert!(screen.contains("us-east-corporate"), "{screen}");
         assert!(screen.contains("·  OpenVPN"), "{screen}");
+    }
+
+    /// No dialog's text touches its side borders, at 80 columns or 60.
+    #[test]
+    fn dialog_text_keeps_off_the_borders() {
+        let long = "a-profile-name-far-too-long-for-any-dialog-to-show-whole";
+        let modes = [
+            InputMode::ConfirmDelete {
+                profile_id: crate::profile::ProfileId::new("p"),
+                name: long.into(),
+                confirm_selected: true,
+            },
+            switch(long, long, vec!["10.250.0.0/24".parse().unwrap()]),
+            InputMode::Action {
+                profile_id: crate::profile::ProfileId::new("work"),
+                text: format!("Sign in to '{long}' (within 5 min).\n\nhttps://example.com/{long}"),
+            },
+            InputMode::ConfirmDisconnectAll {
+                count: 3,
+                confirm_selected: true,
+            },
+        ];
+        for mode in modes {
+            for width in [80, 60] {
+                let mut app = App::new_test();
+                app.input_mode = mode.clone();
+                let screen =
+                    render_to_string(width, 24, |frame, _| render_overlays(frame, &mut app));
+                for row in screen.lines().filter(|row| row.matches('│').count() == 2) {
+                    let inside = row.trim().trim_matches('│');
+                    assert!(
+                        inside.starts_with(' ') && inside.ends_with(' '),
+                        "{width}: {row}\n{screen}"
+                    );
+                }
+            }
+        }
     }
 
     /// Every dialog writes its keys as `[Key] Action`.
