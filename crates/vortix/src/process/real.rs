@@ -794,8 +794,24 @@ impl RealRunner {
                 })?
             };
             process_group.contain_descendants();
-            let (stdout, stdout_overflow) = stdout_task
-                .await
+            // A descendant that left the group can hold the pipes open.
+            let aborts = [stdout_task.abort_handle(), stderr_task.abort_handle()];
+            let drained = async { (stdout_task.await, stderr_task.await) };
+            let (stdout_joined, stderr_joined) = match spec.timeout {
+                None => drained.await,
+                Some(timeout) => {
+                    let deadline = tokio::time::Instant::from_std(start + timeout);
+                    let Ok(joined) = tokio::time::timeout_at(deadline, drained).await else {
+                        aborts.iter().for_each(tokio::task::AbortHandle::abort);
+                        return Err(ProcessError::Timeout {
+                            program: spec.program.clone(),
+                            duration: timeout,
+                        });
+                    };
+                    joined
+                }
+            };
+            let (stdout, stdout_overflow) = stdout_joined
                 .map_err(|error| ProcessError::IoError {
                     program: spec.program.clone(),
                     source: std::io::Error::other(error.to_string()),
@@ -804,8 +820,7 @@ impl RealRunner {
                     program: spec.program.clone(),
                     source,
                 })?;
-            let (stderr, stderr_overflow) = stderr_task
-                .await
+            let (stderr, stderr_overflow) = stderr_joined
                 .map_err(|error| ProcessError::IoError {
                     program: spec.program.clone(),
                     source: std::io::Error::other(error.to_string()),
@@ -994,6 +1009,22 @@ mod tests {
         ));
         std::thread::sleep(Duration::from_millis(700));
         assert!(!marker.exists(), "the timed-out child kept running");
+    }
+
+    /// A descendant still holding the output pipe after the child exits
+    /// cannot stretch the run past its timeout.
+    #[test]
+    fn the_timeout_covers_output_a_descendant_keeps_open() {
+        let spec =
+            CommandSpec::oneshot("/bin/sh", vec!["-c".into(), "/bin/sleep 3 & exit 0".into()])
+                .timeout(Duration::from_millis(300))
+                .output_limit(1024);
+        let started = std::time::Instant::now();
+        assert!(matches!(
+            RealRunner::new().run_blocking(spec),
+            Err(ProcessError::Timeout { .. })
+        ));
+        assert!(started.elapsed() < Duration::from_secs(2));
     }
 
     #[test]
