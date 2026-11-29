@@ -177,3 +177,13 @@ fn update_names_how_an_npm_or_downloaded_copy_updates() {
         assert!(stderr.contains(expected), "{sub}: {stderr}");
     }
 }
+
+#[test]
+fn a_config_error_names_the_subcommand_that_was_run() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("config.toml"), "tick_rate = \"x\"\n").unwrap();
+    let out = vortix(dir.path(), &["--json", "list"]);
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["ok"], false);
+    assert_eq!(json["command"], "list");
+}

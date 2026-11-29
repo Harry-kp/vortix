@@ -1,4 +1,4 @@
-use clap::Parser;
+use clap::{CommandFactory, FromArgMatches};
 use cli::args::Args;
 use event::{Event, EventHandler};
 use eyre::Result;
@@ -45,7 +45,12 @@ fn main() -> Result<()> {
     }));
 
     // Parse arguments
-    let args = Args::try_parse().unwrap_or_else(|error| cli::output::exit_usage_error(&error));
+    let matches = Args::command()
+        .try_get_matches()
+        .unwrap_or_else(|error| cli::output::exit_usage_error(&error));
+    let args = Args::from_arg_matches(&matches)
+        .unwrap_or_else(|error| cli::output::exit_usage_error(&error));
+    let command_name = matches.subcommand_name().unwrap_or("vortix");
     let output_mode = if args.json {
         cli::output::OutputMode::Json
     } else if args.quiet {
@@ -83,7 +88,7 @@ fn main() -> Result<()> {
     let mut config_dir = config::resolve_config_dir(args.config_dir.as_ref()).unwrap_or_else(|e| {
         cli::output::print_error_and_exit(
             output_mode,
-            "config",
+            command_name,
             cli::output::CliError {
                 code: "config_dir_invalid",
                 message: e.to_string(),
@@ -409,7 +414,7 @@ fn main() -> Result<()> {
         Ok(cfg) => cfg,
         Err(e) => cli::output::print_error_and_exit(
             output_mode,
-            "config",
+            command_name,
             cli::output::CliError {
                 code: "config_invalid",
                 message: e,
