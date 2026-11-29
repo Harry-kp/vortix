@@ -367,8 +367,22 @@ pub fn load_config(config_dir: &Path) -> Result<AppConfig, String> {
     let content = std::fs::read_to_string(&config_path)
         .map_err(|e| format!("Failed to read {}: {e}", config_path.display()))?;
 
-    toml::from_str(&content)
-        .map_err(|e| format!("Invalid config at {}: {e}", config_path.display()))
+    let config: AppConfig = toml::from_str(&content)
+        .map_err(|e| format!("Invalid config at {}: {e}", config_path.display()))?;
+    let invalid = if config.tick_rate == 0 {
+        Some("tick_rate must be at least 1 millisecond")
+    } else if crate::logger::parse_log_level(&config.log_level).is_none() {
+        Some("log_level must be debug, info, warning or error")
+    } else {
+        None
+    };
+    match invalid {
+        Some(reason) => Err(format!(
+            "Invalid config at {}: {reason}",
+            config_path.display()
+        )),
+        None => Ok(config),
+    }
 }
 
 /// Persist only the selected TUI theme while preserving all other config
@@ -1318,6 +1332,20 @@ ip_api_fallbacks = ["https://fallback1.example.com"]
         std::fs::write(dir.path().join("config.toml"), "tick_rate = [invalid\n").unwrap();
 
         assert!(load_config(dir.path()).is_err());
+    }
+
+    #[test]
+    fn load_config_rejects_a_zero_tick_rate_and_an_unknown_log_level() {
+        let dir = tempfile::tempdir().unwrap();
+        for (body, key) in [
+            ("tick_rate = 0\n", "tick_rate"),
+            ("log_level = \"loud\"\n", "log_level"),
+        ] {
+            std::fs::write(dir.path().join("config.toml"), body).unwrap();
+            assert!(load_config(dir.path()).unwrap_err().contains(key), "{body}");
+        }
+        std::fs::write(dir.path().join("config.toml"), "log_level = \"WARN\"\n").unwrap();
+        assert!(load_config(dir.path()).is_ok());
     }
 
     #[test]

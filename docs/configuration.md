@@ -35,8 +35,9 @@ Every file Vortix writes there is owned by you and private, including under `sud
 
 ## `config.toml`
 
-Any subset of these keys; the values shown are the defaults. Unknown keys are rejected, so a
-typo cannot silently change behaviour.
+Any subset of these keys; the values shown are the defaults. Unknown keys and invalid values
+(such as `tick_rate = 0` or an unlisted `log_level`) are rejected, so a typo cannot silently
+change behaviour.
 
 ```toml
 theme = "synthwave"       # synthwave, terminal, catppuccin-mocha, dracula, nord, gruvbox-dark, tokyo-night

@@ -156,7 +156,7 @@ pub fn get_logs() -> Vec<LogEntry> {
 /// - `max_entries`: maximum number of log entries to keep in memory.
 pub fn configure(log_level: &str, max_entries: usize) {
     if let Ok(mut logger) = get_logger().lock() {
-        logger.set_min_level(parse_log_level(log_level));
+        logger.set_min_level(parse_log_level(log_level).unwrap_or(LogLevel::Info));
         logger.set_max_entries(max_entries);
     }
 }
@@ -169,16 +169,14 @@ pub fn set_min_level(level: LogLevel) {
 }
 
 /// Parse a log level string (case-insensitive) into a `LogLevel`.
-///
-/// Falls back to `LogLevel::Info` for unrecognised values.
 #[must_use]
-pub fn parse_log_level(s: &str) -> LogLevel {
+pub fn parse_log_level(s: &str) -> Option<LogLevel> {
     match s.trim().to_ascii_lowercase().as_str() {
-        "debug" => LogLevel::Debug,
-        "warning" | "warn" => LogLevel::Warning,
-        "error" | "err" => LogLevel::Error,
-        // "info" and anything unrecognized → Info
-        _ => LogLevel::Info,
+        "debug" => Some(LogLevel::Debug),
+        "info" => Some(LogLevel::Info),
+        "warning" | "warn" => Some(LogLevel::Warning),
+        "error" | "err" => Some(LogLevel::Error),
+        _ => None,
     }
 }
 
