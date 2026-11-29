@@ -770,6 +770,29 @@ mod overlay_tests {
         }
     }
 
+    /// Scrolling the upgrade notes stops at their last line, so the popup
+    /// never scrolls into blank space and `k` answers at once.
+    #[test]
+    fn the_upgrade_notes_stop_scrolling_at_their_end() {
+        let mut app = App::new_test();
+        app.terminal_size = (80, 24);
+        app.input_mode = InputMode::WhatsNew {
+            from: "0.4.3".into(),
+            scroll: 0,
+        };
+        for _ in 0..200 {
+            app.handle_key(crossterm::event::KeyEvent::from(
+                crossterm::event::KeyCode::Char('j'),
+            ));
+        }
+        let screen = render_to_string(80, 24, |frame, _| render_overlays(frame, &mut app));
+        assert!(screen.contains("Full changelog"), "{screen}");
+        let InputMode::WhatsNew { scroll, .. } = app.input_mode else {
+            panic!("closed");
+        };
+        assert!(scroll < 200, "{scroll}");
+    }
+
     /// Every dialog writes its keys as `[Key] Action`.
     #[test]
     fn dialog_key_hints_share_one_style() {

@@ -403,7 +403,13 @@ impl App {
                 let version = crate::constants::APP_VERSION;
                 let must_ack = crate::whats_new::needs_action(&from, version);
                 match key.code {
-                    KeyCode::Down | KeyCode::Char('j') => scroll = scroll.saturating_add(1),
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        let max = crate::ui::overlays::whats_new::max_scroll(
+                            &from,
+                            self.terminal_size,
+                        );
+                        scroll = scroll.saturating_add(1).min(max);
+                    }
                     KeyCode::Up | KeyCode::Char('k') => scroll = scroll.saturating_sub(1),
                     KeyCode::Char('y' | 'Y') if must_ack => {
                         self.close_whats_new();

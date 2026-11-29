@@ -411,6 +411,18 @@ pub mod whats_new {
         out
     }
 
+    /// How far the notes scroll on a `width`×`height` terminal: the last line at the bottom.
+    #[must_use]
+    pub fn max_scroll(from: &str, (width, height): (u16, u16)) -> u16 {
+        let area = centered_rect(85, 85, ratatui::layout::Rect::new(0, 0, width, height));
+        let rows = Paragraph::new(lines(from, crate::constants::APP_VERSION))
+            .wrap(Wrap { trim: false })
+            .line_count(area.width.saturating_sub(2));
+        u16::try_from(rows)
+            .unwrap_or(u16::MAX)
+            .saturating_sub(area.height.saturating_sub(2))
+    }
+
     pub fn render(frame: &mut Frame, from: &str, scroll: u16) {
         let area = centered_rect(85, 85, frame.area());
         crate::ui::helpers::clear_area(frame, area);
