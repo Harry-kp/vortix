@@ -116,11 +116,13 @@ pub(super) struct Engine {
         crate::hooks::HookRunner,
         crate::hooks::HookDiagnostics,
     )>,
+    /// Per up `WireGuard` tunnel: its health, peer activity and receipt as last read or written.
     health: BTreeMap<
         ProfileId,
         (
             crate::tunnel::ConnectionHealth,
             crate::wireguard::receipt::PeerActivity,
+            Option<crate::wireguard::receipt::ManagedWireGuardReceipt>,
         ),
     >,
 }
@@ -775,30 +777,44 @@ impl Engine {
             let Some(session) = session(sessions, &name) else {
                 continue;
             };
-            let Some(mut receipt) =
-                crate::wireguard::receipt::load(&self.config.config_dir, &profile_id)
-                    .filter(|receipt| receipt.validates(&profile_id, session))
-            else {
+            let (health, activity, cached) = self.health.entry(profile_id.clone()).or_default();
+            if !cached
+                .as_ref()
+                .is_some_and(|receipt| receipt.validates(&profile_id, session))
+            {
+                *cached = crate::wireguard::receipt::load(&self.config.config_dir, &profile_id)
+                    .filter(|receipt| receipt.validates(&profile_id, session));
+            }
+            let Some(receipt) = cached.as_mut() else {
                 continue;
             };
-            let (health, activity) = self.health.entry(profile_id.clone()).or_default();
             let current = crate::wireguard::receipt::health_from_peers(
                 &session.wireguard_peers,
                 activity,
                 &receipt.probe_receipts,
                 self.config.wireguard_stale_after,
             );
-            if let Ok(Some(old)) = crate::wireguard::receipt::update_health(
-                &self.config.config_dir,
-                &mut receipt,
-                current.clone(),
-            ) {
-                if let Some(journal) = crate::journal::global_journal() {
-                    let _ = journal.append(crate::journal::JournalEvent::ConnectionHealthChanged {
-                        profile_id: profile_id.clone(),
-                        old,
-                        new: current.clone(),
-                    });
+            // A failed write leaves `last_health` as it was, so the next scan retries.
+            if !receipt.last_health.same_state(&current) {
+                match crate::wireguard::receipt::update_health(
+                    &self.config.config_dir,
+                    receipt,
+                    current.clone(),
+                ) {
+                    Ok(Some(old)) => {
+                        if let Some(journal) = crate::journal::global_journal() {
+                            let _ = journal.append(
+                                crate::journal::JournalEvent::ConnectionHealthChanged {
+                                    profile_id: profile_id.clone(),
+                                    old,
+                                    new: current.clone(),
+                                },
+                            );
+                        }
+                    }
+                    // The file moved on without this process: read it again next scan.
+                    Ok(None) => *cached = None,
+                    Err(_) => {}
                 }
             }
             *health = current;
@@ -1261,7 +1277,7 @@ impl Engine {
                 health: self
                     .health
                     .get(&tunnel.spec.profile_id)
-                    .map(|(health, _)| health.clone())
+                    .map(|(health, _, _)| health.clone())
                     .unwrap_or_default(),
             })
             .collect::<Vec<_>>();
@@ -2087,6 +2103,83 @@ mod tests {
                 .any(|text| text.contains("rejected and removed")),
             "{texts:?}"
         );
+    }
+
+    /// Health that did not change touches no file; a write that failed is retried next scan.
+    #[test]
+    fn steady_wireguard_health_is_not_rewritten_and_a_failed_write_is_retried() {
+        use crate::tunnel::ConnectionHealth;
+        use crate::wireguard::receipt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("w.conf");
+        std::fs::write(
+            &path,
+            "[Interface]\nPrivateKey = k\nAddress = 10.0.0.2/32\n[Peer]\nPublicKey = peer-a\nAllowedIPs = 0.0.0.0/0\nEndpoint = 203.0.113.9:51820\n",
+        )
+        .unwrap();
+        let profile = crate::config::profiles::VpnProfile {
+            id: ProfileId::new("w"),
+            name: "w".into(),
+            protocol: ProtocolKind::WireGuard,
+            location: String::new(),
+            config_path: path,
+            last_used: None,
+            group: None,
+        };
+        let (mut engine, _rx) = test_engine(dir.path(), vec![profile]);
+        up(&mut engine, "w", 1);
+        let id = ProfileId::new("w");
+        let at = SystemTime::now() - Duration::from_secs(5);
+        let handshake = crate::tunnel::HandshakeEvidence {
+            generation: 3,
+            peer_public_key: "peer-a".into(),
+            handshake_at: at,
+            observed_at: at,
+            allowed_routes: vec!["0.0.0.0/0".into()],
+        };
+        let mut issued =
+            receipt::issue(dir.path(), &id, "utun1".into(), 3, handshake, Vec::new()).unwrap();
+        let mut session = ActiveSession {
+            name: "w".into(),
+            wireguard_peers: vec![crate::tunnel::TunnelPeerStatus {
+                public_key: "peer-a".into(),
+                endpoint: None,
+                allowed_routes: vec!["0.0.0.0/0".into()],
+                latest_handshake: Some(at),
+                evidence_observed_at: SystemTime::now(),
+                evidence_generation: 3,
+                persistent_keepalive: Some(Duration::from_secs(25)),
+                bytes_rx: 0,
+                bytes_tx: 0,
+            }],
+            ..ActiveSession::default()
+        };
+        session.details.interface = "utun1".into();
+        let lock = dir.path().join("managed-wireguard.lock");
+        std::fs::remove_file(&lock).unwrap();
+        std::fs::create_dir(&lock).unwrap();
+        engine.observe_wireguard_health(std::slice::from_ref(&session));
+        let healthy = engine.health[&id].0.clone();
+        assert!(!healthy.same_state(&ConnectionHealth::Unknown));
+        assert!(receipt::load(dir.path(), &id)
+            .unwrap()
+            .last_health
+            .same_state(&ConnectionHealth::Unknown));
+
+        std::fs::remove_dir(&lock).unwrap();
+        engine.observe_wireguard_health(std::slice::from_ref(&session));
+        assert!(receipt::load(dir.path(), &id)
+            .unwrap()
+            .last_health
+            .same_state(&healthy));
+
+        // Another process wrote the file; an unchanged health here leaves it alone.
+        receipt::update_health(dir.path(), &mut issued, ConnectionHealth::Unknown).unwrap();
+        engine.observe_wireguard_health(std::slice::from_ref(&session));
+        assert!(receipt::load(dir.path(), &id)
+            .unwrap()
+            .last_health
+            .same_state(&ConnectionHealth::Unknown));
     }
 
     /// A failed read keeps the last networks; a list read empty (the admin
