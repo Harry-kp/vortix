@@ -1139,6 +1139,26 @@ fn choosing_another_profile_shows_its_routes_from_the_top() {
     assert_eq!(app.routes_scroll, 0, "click");
 }
 
+/// A delete that fails closes the question and says why, rather than asking again.
+#[test]
+fn a_failed_delete_closes_its_dialog() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let mut app = test_app();
+    let dir = tempfile::tempdir().unwrap();
+    add_profiles(&mut app, &["not-in-any-store"]);
+    app.runtime.profiles[0].config_path = dir.path().join("not-in-any-store.conf");
+    app.profile_list_state.select(Some(0));
+    app.handle_key(KeyEvent::new(KeyCode::Delete, KeyModifiers::NONE));
+    assert!(matches!(app.input_mode, InputMode::ConfirmDelete { .. }));
+    app.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
+    assert_eq!(app.input_mode, InputMode::Normal);
+    assert!(app
+        .toast
+        .as_ref()
+        .is_some_and(|toast| toast.message.contains("delete failed")));
+}
+
 #[test]
 fn test_home_in_logs_scrolls_to_top() {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};

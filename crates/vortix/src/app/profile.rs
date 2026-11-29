@@ -84,12 +84,12 @@ impl App {
 
     /// Execute deletion after confirmation
     pub(crate) fn confirm_delete_profile(&mut self, profile_id: &ProfileId) {
+        self.input_mode = InputMode::Normal;
         let Some(idx) = self.profile_index(profile_id) else {
             self.show_toast(
                 "This profile no longer exists".to_string(),
                 ToastType::Warning,
             );
-            self.input_mode = InputMode::Normal;
             return;
         };
 
@@ -100,7 +100,6 @@ impl App {
                     "Cannot delete — profile became active".to_string(),
                     ToastType::Warning,
                 );
-                self.input_mode = InputMode::Normal;
                 return;
             }
         }
@@ -144,7 +143,6 @@ impl App {
 
         self.sync_profiles();
         self.show_toast("Profile deleted".to_string(), ToastType::Success);
-        self.input_mode = InputMode::Normal;
     }
 
     pub(crate) fn rename_profile_by_id(&mut self, profile_id: &ProfileId, new_name: &str) {
