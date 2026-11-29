@@ -36,7 +36,7 @@ pub(super) fn render(frame: &mut Frame, app: &mut App, area: Rect) {
         None | Some(_) => "",
     };
 
-    let title = event_log_title(app.logs_auto_scroll, filter_label);
+    let title = event_log_title(app.logs_auto_scroll, filter_label, area.width);
 
     let block = Block::default()
         .borders(Borders::ALL)
@@ -194,10 +194,12 @@ fn render_tunnel_log(
     } else {
         " [Paused]"
     };
+    let short = format!(" VPN log{paused} ");
     let title = match name {
         Some(name) => format!(" {name} log{session}{paused} "),
-        None => format!(" VPN log{paused} "),
+        None => short.clone(),
     };
+    let title = helpers::panel_title(&[&title, &short, " Log "], area.width);
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(border_style)
@@ -271,9 +273,16 @@ fn read_end(path: &std::path::Path, len: u64) -> std::io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn event_log_title(auto_scroll: bool, filter_label: &str) -> String {
+fn event_log_title(auto_scroll: bool, filter_label: &str, width: u16) -> String {
     let state = if auto_scroll { "Live" } else { "Paused" };
-    format!(" Event Log [{state}{filter_label}] ")
+    helpers::panel_title(
+        &[
+            &format!(" Event Log [{state}{filter_label}] "),
+            &format!(" Log [{state}{filter_label}] "),
+            " Log ",
+        ],
+        width,
+    )
 }
 
 #[cfg(test)]
@@ -504,9 +513,20 @@ mod tests {
         }
     }
 
+    /// A narrow panel's title drops words instead of cutting one.
+    #[test]
+    fn a_narrow_event_log_title_drops_whole_words() {
+        assert_eq!(
+            super::event_log_title(false, " Warn+", 22),
+            " Log [Paused Warn+] "
+        );
+        assert_eq!(super::event_log_title(true, "", 14), " Log [Live] ");
+        assert_eq!(super::event_log_title(false, " Warn+", 14), " Log ");
+    }
+
     #[test]
     fn event_log_title_does_not_advertise_dormant_background_actions() {
-        let title = super::event_log_title(true, "");
+        let title = super::event_log_title(true, "", 80);
 
         assert_eq!(title, " Event Log [Live] ");
         assert!(!title.contains("Background"));

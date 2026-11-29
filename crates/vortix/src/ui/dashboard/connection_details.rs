@@ -48,7 +48,10 @@ pub(super) fn render(frame: &mut Frame, app: &App, area: Rect) {
         .borders(Borders::ALL)
         .border_style(border_style)
         .padding(Padding::horizontal(1))
-        .title(" Connection Details ");
+        .title(helpers::panel_title(
+            &[" Connection Details ", " Details "],
+            area.width,
+        ));
     // The back lists routes and peers once the focused profile has a tunnel.
     if focused_snap.is_some() {
         block = block.title_bottom(helpers::border_hint(
@@ -1007,6 +1010,10 @@ mod tests {
         assert!(wide.contains(constants::FLIP_ROUTES_HINT.trim()), "{wide}");
         let narrow = render_to_string(&mut app, 18, 10);
         assert!(!narrow.contains("routes"), "{narrow}");
+        assert!(
+            narrow.starts_with("┌ Details ─"),
+            "the title drops a word: {narrow}"
+        );
     }
 
     /// Until the exit is looked up the row says so, and a part that is not

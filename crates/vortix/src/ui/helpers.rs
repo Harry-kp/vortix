@@ -205,6 +205,15 @@ pub(crate) fn border_hint(text: &'static str, width: u16) -> Line<'static> {
     .right_aligned()
 }
 
+/// The first of `choices` that fits a panel `width` wide, longest first, so a title
+/// is never cut mid-word; none when even the last does not fit.
+pub(crate) fn panel_title(choices: &[&str], width: u16) -> String {
+    choices
+        .iter()
+        .find(|title| title.width() + 2 <= usize::from(width))
+        .map_or_else(String::new, |title| (*title).to_string())
+}
+
 /// A dialog's `[Key] Action` hints, centered in its bottom border `width` wide: the
 /// last hints go first when they do not all fit, and none show if the first does not.
 pub(crate) fn dialog_hints(text: &str, width: u16) -> Line<'static> {
