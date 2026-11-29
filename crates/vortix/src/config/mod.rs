@@ -520,7 +520,7 @@ pub fn load_effective_config(config_dir: &Path) -> Result<AppConfig, String> {
 
 fn validate_engine_settings(engine: &crate::config::EngineSettings) -> Result<(), String> {
     if !(1..=600).contains(&engine.connect_timeout_secs) {
-        return Err("connect_timeout_secs must be between 1 and 600 seconds".into());
+        return Err("connect_timeout_secs (connect_timeout in config.toml) must be between 1 and 600 seconds".into());
     }
     if !(1..=300).contains(&engine.wireguard_handshake_timeout_secs) {
         return Err("wireguard_handshake_timeout_secs must be between 1 and 300 seconds".into());
@@ -529,12 +529,17 @@ fn validate_engine_settings(engine: &crate::config::EngineSettings) -> Result<()
         return Err("wireguard_handshake_stale_secs must be between 1 and 86400 seconds".into());
     }
     if engine.wireguard_health_targets.len() > 64 {
-        return Err("wireguard_health_targets accepts at most 64 addresses".into());
+        return Err(
+            "wireguard_health_targets (ping_targets in config.toml) accepts at most 64 addresses"
+                .into(),
+        );
     }
     for target in &engine.wireguard_health_targets {
         target
             .parse::<std::net::IpAddr>()
-            .map_err(|_| format!("wireguard_health_targets contains a non-IP address: {target}"))?;
+            .map_err(|_| format!(
+                "wireguard_health_targets (ping_targets in config.toml) contains a non-IP address: {target}"
+            ))?;
     }
     Ok(())
 }
@@ -1082,10 +1087,24 @@ mod tests {
         )
         .unwrap();
         let error = load_effective_config(selected.path()).unwrap_err();
-        assert!(
-            error.contains("connect_timeout_secs must be between 1 and 600"),
-            "{error}"
-        );
+        assert!(error.contains("must be between 1 and 600"), "{error}");
+    }
+
+    /// config.toml spells two engine keys differently; its error uses its spelling too.
+    #[test]
+    fn an_engine_error_names_the_config_toml_key() {
+        let selected = tempfile::tempdir().unwrap();
+        for (body, key) in [
+            ("connect_timeout = 601\n", "connect_timeout in config.toml"),
+            (
+                "ping_targets = [\"example.com\"]\n",
+                "ping_targets in config.toml",
+            ),
+        ] {
+            std::fs::write(selected.path().join("config.toml"), body).unwrap();
+            let error = load_effective_config(selected.path()).unwrap_err();
+            assert!(error.contains(key), "{error}");
+        }
     }
 
     #[test]
