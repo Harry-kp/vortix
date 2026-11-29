@@ -172,14 +172,21 @@ pub fn adopt(
             let Ok(owned) = ownership.validate_wireguard(profile, session) else {
                 return Ok(None);
             };
+            // Kernel WireGuard leaves no runtime file to date it; the receipt does.
+            let started_at = session
+                .started_at
+                .or_else(|| {
+                    crate::wireguard::receipt::load(&settings.config_dir, &profile.id)
+                        .filter(|receipt| receipt.generation == owned.tunnel_generation)
+                        .map(|receipt| receipt.connected_at)
+                })
+                .unwrap_or_else(std::time::SystemTime::now);
             let handle = TunnelHandle {
                 profile_id: profile.id.clone(),
                 display_name: profile.display_name.clone(),
                 interface_name: owned.interface_name,
                 pid: None,
-                started_at: session
-                    .started_at
-                    .unwrap_or_else(std::time::SystemTime::now),
+                started_at,
                 kind: TunnelKindTag::WireGuard,
                 generation: owned.tunnel_generation,
                 handshake: Some(owned.handshake),

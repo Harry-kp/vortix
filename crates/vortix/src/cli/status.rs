@@ -125,6 +125,12 @@ fn session_status(
 ) -> SessionStatus {
     let profile = profiles.iter().find(|p| p.name == session.name);
     let proto = profile.map(|p| p.protocol);
+    let uptime = |started: std::time::SystemTime| {
+        std::time::SystemTime::now()
+            .duration_since(started)
+            .ok()
+            .map(|d| d.as_secs())
+    };
     // Direct scanner state is observation-only. Even a fresh or historically
     // non-zero handshake timestamp cannot recreate the current attempt
     // generation and ownership receipt.
@@ -139,12 +145,7 @@ fn session_status(
         generation: None,
         profile: Some(session.name.clone()),
         protocol: proto.map(|p| format!("{p}")),
-        uptime_secs: session.started_at.and_then(|started| {
-            std::time::SystemTime::now()
-                .duration_since(started)
-                .ok()
-                .map(|d| d.as_secs())
-        }),
+        uptime_secs: session.started_at.and_then(uptime),
         server: nonempty(&session.details.endpoint),
         interface: nonempty(&session.details.interface),
         internal_ip: nonempty(&session.details.internal_ip),
@@ -180,6 +181,8 @@ fn session_status(
             });
         }
     }
+    // Kernel WireGuard leaves no runtime file to date it; the receipt does.
+    status.uptime_secs = status.uptime_secs.or_else(|| uptime(receipt.connected_at));
     status.connection_state = "connected".into();
     status.generation = Some(receipt.generation);
     status.health = Some(current);
@@ -745,6 +748,61 @@ mod handshake_status_tests {
             connection_health_entry(snap.health.as_ref().unwrap()).status,
             "healthy"
         );
+    }
+
+    /// Kernel `WireGuard` has no runtime file to date it; the receipt's connect
+    /// time gives its uptime instead of none.
+    #[test]
+    fn a_wireguard_tunnel_without_a_start_time_takes_it_from_its_receipt() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = VpnProfile {
+            id: crate::profile::ProfileId::new("corp"),
+            name: "corp".into(),
+            protocol: ProtocolKind::WireGuard,
+            location: String::new(),
+            config_path: dir.path().join("corp.conf"),
+            last_used: None,
+            group: None,
+        };
+        let at = std::time::SystemTime::now() - Duration::from_secs(5);
+        let handshake = crate::tunnel::HandshakeEvidence {
+            generation: 1,
+            peer_public_key: "peer-a".into(),
+            handshake_at: at,
+            observed_at: at,
+            allowed_routes: vec!["0.0.0.0/0".into()],
+        };
+        crate::wireguard::receipt::issue(
+            dir.path(),
+            &profile.id,
+            "wg0".into(),
+            1,
+            handshake,
+            vec![],
+        )
+        .unwrap();
+        let session = scanner::ActiveSession {
+            name: "corp".into(),
+            details: crate::tunnel::DetailedConnectionInfo {
+                interface: "wg0".into(),
+                ..Default::default()
+            },
+            wireguard_peers: vec![crate::tunnel::TunnelPeerStatus {
+                public_key: "peer-a".into(),
+                endpoint: None,
+                allowed_routes: vec!["0.0.0.0/0".into()],
+                latest_handshake: Some(at),
+                evidence_observed_at: at,
+                evidence_generation: 0,
+                persistent_keepalive: None,
+                bytes_rx: 0,
+                bytes_tx: 0,
+            }],
+            ..Default::default()
+        };
+        let status = session_status(&session, &[profile], &AppConfig::default(), dir.path());
+        assert_eq!(status.connection_state, "connected");
+        assert!(status.uptime_secs.is_some());
     }
 
     #[test]
