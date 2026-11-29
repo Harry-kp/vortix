@@ -83,6 +83,18 @@ pub fn handle_termination(signals: &[libc::c_int]) {
     }
 }
 
+/// A process holds `pid`. Only a definite "no such process" says otherwise.
+#[must_use]
+pub fn is_running(pid: u32) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return true;
+    };
+    // SAFETY: signal zero only probes existence/permission.
+    #[allow(unsafe_code)]
+    let status = unsafe { libc::kill(pid, 0) };
+    status == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+}
+
 /// A signal [`handle_termination`] set up has arrived.
 pub fn termination_requested() -> bool {
     TERMINATE.load(std::sync::atomic::Ordering::Relaxed)

@@ -119,21 +119,76 @@ pub fn start(
     if let Some(message) = crate::platform::missing_tools_message(profile.protocol, &missing) {
         return Err(StartError::Failed(message));
     }
+    let wireguard = profile.protocol == ProtocolKind::WireGuard;
+    if wireguard {
+        ownership.mark_starting(&profile.id).map_err(|error| {
+            StartError::Failed(format!(
+                "WireGuard ownership could not be recorded: {error}"
+            ))
+        })?;
+    }
     let mut kind =
         TunnelKind::new(profile.protocol, settings).for_start(generation, context, credentials);
+    // The marker stays only while an interface may be left behind.
+    let settled = |gone: bool| {
+        if wireguard && gone {
+            ownership.clear_starting(&profile.id);
+        }
+    };
     let Ok(result) = panic::catch_unwind(AssertUnwindSafe(|| kind.up(profile))) else {
-        let _ = kind.compensate_inflight();
+        settled(kind.compensate_inflight().is_ok());
         return Err(StartError::Failed("the protocol adapter panicked".into()));
     };
-    let mut handle = result.map_err(classify)?;
-    if handle.kind == TunnelKindTag::WireGuard {
-        if let Err(error) = record_wireguard(settings, ownership, profile, generation, &mut handle)
-        {
-            let _ = kind.down(&handle);
-            return Err(StartError::Failed(error));
-        }
+    let mut handle = result.map_err(|error| {
+        settled(!matches!(error, TunnelError::OutcomeUnknown(_)));
+        classify(error)
+    })?;
+    if wireguard {
+        let recorded = record_wireguard(settings, ownership, profile, generation, &mut handle);
+        settled(recorded.is_ok() || kind.down(&handle).is_ok());
+        recorded.map_err(StartError::Failed)?;
     }
     Ok(Live { kind, handle })
+}
+
+/// Remove the `WireGuard` interface a run killed mid-connect left for
+/// `profile`. True once it is gone, so the profile connects normally.
+#[must_use]
+pub fn reclaim(
+    settings: &Settings,
+    ownership: &TunnelOwnershipStore,
+    profile: &Profile,
+    session: &ActiveSession,
+) -> bool {
+    if profile.protocol != ProtocolKind::WireGuard || !ownership.left_by_dead_run(&profile.id) {
+        return false;
+    }
+    let handle = TunnelHandle {
+        profile_id: profile.id.clone(),
+        display_name: profile.display_name.clone(),
+        interface_name: session.details.interface.clone(),
+        pid: None,
+        started_at: std::time::SystemTime::now(),
+        kind: TunnelKindTag::WireGuard,
+        generation: 0,
+        handshake: None,
+        probe_receipts: Vec::new(),
+        process_ownership: None,
+        teardown_config: Some(crate::tunnel::TunnelTeardownConfig {
+            path: profile.config_path.clone(),
+            managed: false,
+            wg_quick_interface: None,
+        }),
+        dns_request: DnsRequest::default(),
+        openvpn_routes: None,
+    };
+    let gone = TunnelKind::new(ProtocolKind::WireGuard, settings)
+        .down(&handle)
+        .is_ok();
+    if gone {
+        ownership.clear_starting(&profile.id);
+    }
+    gone
 }
 
 /// Take a tunnel down and forget its ownership records.
@@ -147,6 +202,7 @@ pub fn stop(
     let wireguard = handle.kind == TunnelKindTag::WireGuard;
     kind.down(&handle).map_err(|error| error.to_string())?;
     if wireguard {
+        ownership.clear_starting(&profile_id);
         let _ = ownership.remove_after_confirmed_absence(&profile_id, &[]);
         let _ = crate::wireguard::receipt::remove_after_confirmed_absence(
             &settings.config_dir,

@@ -52,6 +52,9 @@ earlier Vortix version or a crashed Vortix left behind. A full tunnel like that 
 connecting another full tunnel (exit 4). Stop it with the tool that started it, or restart the
 computer once (see [Upgrading](MIGRATION.md) for a leftover from Vortix 0.4.3).
 
+A WireGuard tunnel left half-connected by a Vortix that was killed mid-connect is not one of
+these: the next Vortix to start removes it, and the profile connects.
+
 **A split tunnel connects but the public IP does not change.** Expected: it carries only its
 own routes. Security Guard shows `split-route — no exit`. Check a routed address instead:
 

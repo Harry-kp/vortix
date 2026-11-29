@@ -1392,6 +1392,22 @@ impl Engine {
                     self.up_at.insert(profile_id.clone(), Instant::now());
                     self.live.insert(profile_id, live);
                 }
+                Ok(None)
+                    if tunnels::reclaim(
+                        &self.config.tunnels,
+                        &self.ownership,
+                        &entry.core_profile(),
+                        session,
+                    ) =>
+                {
+                    self.notice(
+                        Level::Warning,
+                        format!(
+                            "Removed '{}', left half-connected by a Vortix that was killed",
+                            session.name
+                        ),
+                    );
+                }
                 Ok(None) => self.external.push(session.name.clone()),
                 Err(error) => {
                     tracing::warn!(target: "vortix::engine", profile = %session.name, %error, "adoption refused");

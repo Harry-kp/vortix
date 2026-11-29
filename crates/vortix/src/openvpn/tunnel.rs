@@ -757,16 +757,6 @@ fn tail_lines(content: &str, n: usize) -> String {
     lines[start..].join("\n")
 }
 
-fn process_exists(pid: u32) -> bool {
-    let Ok(pid) = libc::pid_t::try_from(pid) else {
-        return true;
-    };
-    // SAFETY: signal zero only probes existence/permission.
-    #[allow(unsafe_code)]
-    let status = unsafe { libc::kill(pid, 0) };
-    status == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
-}
-
 /// Parse DNS options from the latest completed `OpenVPN` negotiation.
 /// Missing, incomplete, or malformed runtime evidence is never interpreted
 /// as an authoritative empty request. The corresponding options are filtered
@@ -1086,7 +1076,7 @@ impl OvpnTunnel {
         // Compatibility state without an authenticated receipt is
         // observation-only. Never signal a bare PID or substring match: PID
         // reuse and command-line collisions can target an unrelated process.
-        if handle.pid.is_some_and(process_exists) {
+        if handle.pid.is_some_and(crate::process::is_running) {
             return Err(TunnelError::Subprocess(
                 "OpenVPN process is live but no authenticated Vortix ownership receipt exists; refusing ambiguous PID teardown"
                     .into(),
