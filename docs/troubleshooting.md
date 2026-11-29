@@ -75,6 +75,10 @@ letters, numbers, `_`, `.` or `-`. Rename the file (`work.conf`) and import it a
 so that line could overwrite any file, such as `/etc/passwd`. Vortix keeps OpenVPN's log itself
 (`f` in the Logs panel): delete the line the message quotes and import the file again.
 
+**"This profile opens an OpenVPN control interface".** The `.ovpn` has a `management` line.
+OpenVPN removes whatever is at that socket's path as root, and the interface steers the tunnel;
+Vortix drives OpenVPN itself. Delete the line and import the file again.
+
 ## WireGuard
 
 **No handshake.** The server never answered. Check the endpoint address and port, both keys

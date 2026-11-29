@@ -193,6 +193,12 @@ pub fn parse_ovpn_conf(text: &str) -> Result<OvpnParsedProfile, ParseError> {
                 "This profile tells OpenVPN to write a file: `{directive} {target}`. Vortix runs OpenVPN as root, so that line could overwrite any file on this computer. Vortix keeps OpenVPN's log itself: delete that line from the file, then import it again."
             )));
         }
+        if directive == "management" {
+            let target = arguments.join(" ");
+            return Err(ParseError::Unsupported(format!(
+                "This profile opens an OpenVPN control interface: `management {target}`. Vortix runs OpenVPN as root and controls it itself, so that line could remove any file on this computer or let another program steer the tunnel: delete that line from the file, then import it again."
+            )));
+        }
 
         match directive.as_str() {
             "auth-user-pass" => {
@@ -1095,6 +1101,18 @@ mod tests {
         assert!(
             parse_ovpn_conf("client\ndev tun\nremote 192.0.2.1 1194\nstatus-version 2\n").is_ok()
         );
+    }
+
+    /// `OpenVPN` removes whatever is at a management socket's path, as root.
+    #[test]
+    fn a_profile_with_a_management_interface_is_refused() {
+        for line in ["management /etc/sudoers unix", "management 0.0.0.0 7505"] {
+            let text = format!("client\ndev tun\nremote 192.0.2.1 1194\n{line}\n");
+            let Err(ParseError::Unsupported(message)) = parse_ovpn_conf(&text) else {
+                panic!("{line} was accepted");
+            };
+            assert!(message.contains("delete that line"), "{message}");
+        }
     }
 
     /// (the host would ARP for every destination), so TAP is refused.
