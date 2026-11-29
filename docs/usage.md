@@ -210,7 +210,8 @@ sudo vortix down work              # no profile, or --all: every tunnel
 sudo vortix reconnect work         # no profile: every tunnel; nothing up: the last-used one
 ```
 
-`up` waits 22 s for WireGuard and 37 s for OpenVPN. `--timeout <seconds>` (1–86400) sets both the
+`up` waits 22 s for WireGuard, 37 s for OpenVPN and 47 s for NetBird, and in a terminal keeps
+waiting while a NetBird sign-in is open. `--timeout <seconds>` (1–86400) sets both the
 wait and the time the connect may take. A connect or reconnect that runs out of time is rolled
 back: nothing is left running, and Ctrl-C (or `kill`) during the connect does the same. A
 dashboard that gets `kill` or loses its terminal (a dropped SSH session) quits as with `q`.
