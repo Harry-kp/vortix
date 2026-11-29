@@ -115,7 +115,7 @@ pub enum Commands {
 
         /// Overall connection timeout in seconds (default: the protocol's
         /// connect timeout plus a few seconds to clean up a failed attempt)
-        #[arg(long, value_name = "SECS")]
+        #[arg(long, value_name = "SECS", value_parser = clap::value_parser!(u64).range(1..=86_400))]
         timeout: Option<u64>,
 
         /// Switch to this tunnel even if it conflicts with a running one
@@ -199,7 +199,7 @@ pub enum Commands {
         watch: bool,
 
         /// Watch interval in seconds
-        #[arg(long, default_value = "2", value_name = "SECS")]
+        #[arg(long, default_value = "2", value_name = "SECS", value_parser = clap::value_parser!(u64).range(1..))]
         interval: u64,
 
         /// One-line status summary
@@ -593,6 +593,21 @@ mod tests {
             !yes,
             "yes must default to false to keep current scripts unaffected"
         );
+    }
+
+    #[test]
+    fn cli_refuses_a_zero_or_unbounded_wait() {
+        for argv in [
+            &["vortix", "up", "corp", "--timeout", "0"][..],
+            &["vortix", "up", "corp", "--timeout", "18446744073709551615"],
+            &["vortix", "status", "--watch", "--interval", "0"],
+        ] {
+            assert_eq!(
+                parse_err(argv).kind(),
+                clap::error::ErrorKind::ValueValidation,
+                "{argv:?}"
+            );
+        }
     }
 
     #[test]

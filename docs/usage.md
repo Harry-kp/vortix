@@ -209,8 +209,8 @@ sudo vortix down work              # no profile, or --all: every tunnel
 sudo vortix reconnect work         # no profile: every tunnel; nothing up: the last-used one
 ```
 
-`up` waits 22 s for WireGuard and 37 s for OpenVPN. `--timeout <seconds>` sets both the wait
-and the time the connect may take. A connect or reconnect that runs out of time is rolled
+`up` waits 22 s for WireGuard and 37 s for OpenVPN. `--timeout <seconds>` (1–86400) sets both the
+wait and the time the connect may take. A connect or reconnect that runs out of time is rolled
 back: nothing is left running, and Ctrl-C (or `kill`) during the connect does the same. A
 dashboard that gets `kill` or loses its terminal (a dropped SSH session) quits as with `q`.
 `down` on a tunnel Vortix did not start exits 4 and leaves it alone.
@@ -257,7 +257,7 @@ fail, so run `sudo vortix autoconnect <new-name>` after a rename. Run
 ## Status
 
 ```bash
-vortix status                      # --brief, --watch, --interval <secs> (default 2)
+vortix status                      # --brief, --watch, --interval <secs> (default 2, at least 1)
 ```
 
 `--watch` redraws one line in a terminal and prints a line per update into a pipe or file.
