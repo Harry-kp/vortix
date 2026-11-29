@@ -331,6 +331,17 @@ impl State {
     }
 
     /// The tunnel is gone. Returns it when it asked to start again.
+    fn awaiting_recovery(&self) -> bool {
+        self.tunnels.values().any(|tunnel| {
+            tunnel.recovering.is_some() && !tunnel.signing_in && tunnel.phase != Phase::Stopping
+        })
+    }
+
+    /// Vortix is exiting: a block-on-drop block outlives the tunnels it stops.
+    pub fn hold_drop(&mut self) {
+        self.held_drop |= self.kill_switch == KillSwitchMode::Auto && self.awaiting_recovery();
+    }
+
     pub fn stopped(&mut self, profile_id: &ProfileId) -> Option<Tunnel> {
         self.tunnels
             .remove(profile_id)
@@ -399,10 +410,7 @@ impl State {
             .collect();
         let pending_group = pending.iter().find_map(|tunnel| tunnel.spec.group);
         let pending_mark = pending.iter().find_map(|tunnel| tunnel.spec.mark);
-        let dropped = self.held_drop
-            || self.tunnels.values().any(|tunnel| {
-                tunnel.recovering.is_some() && !tunnel.signing_in && tunnel.phase != Phase::Stopping
-            });
+        let dropped = self.held_drop || self.awaiting_recovery();
         let releasing = self
             .tunnels
             .values()
@@ -687,6 +695,24 @@ mod tests {
         );
         state.came_up(&id("01"), "utun7".into(), [], [], None);
         assert!(!state.plan_input().dropped);
+    }
+
+    /// Quitting during a drop stops the tunnel it was waiting to reconnect; the
+    /// block must outlive it, or quitting would open the firewall.
+    #[test]
+    fn quitting_during_a_drop_keeps_blocking() {
+        let mut state = State {
+            kill_switch: KillSwitchMode::Auto,
+            ..State::default()
+        };
+        state
+            .begin(spec("01", "0.0.0.0/0"), 1, None, false)
+            .unwrap();
+        state.came_up(&id("01"), "utun4".into(), [], [], None);
+        state.lost(&id("01"), Some(Instant::now()), false);
+        state.hold_drop();
+        state.stopped(&id("01"));
+        assert!(state.plan_input().dropped);
     }
 
     /// A drop the last run was blocking for still blocks after a restart, and

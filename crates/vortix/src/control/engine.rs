@@ -304,6 +304,7 @@ impl Engine {
 
     /// Cancel starts and pending switches, and wait (bounded) for every stop.
     fn finish_transitions(&mut self, rx: &mpsc::Receiver<Msg>) -> bool {
+        self.state.hold_drop();
         for target in self.after_stop.keys().cloned().collect::<Vec<_>>() {
             self.cancel_pending_switch(&target);
         }

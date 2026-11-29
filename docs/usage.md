@@ -281,7 +281,7 @@ sudo vortix release-killswitch     # emergency: remove Vortix's rules and set th
 ```
 
 The mode is saved and re-applied whenever Vortix next runs as root. A `block-on-drop` block
-still holds when Vortix runs again, even after a reboot, until a tunnel connects, `vortix down`
+still holds after Vortix quits and when it runs again, even after a reboot, until a tunnel connects, `vortix down`
 or a change of mode. A reboot clears the rules,
 so between boot and that first run nothing is blocked; [connecting at boot](#connecting-at-boot)
 shortens that gap to the time the network takes to come up. macOS uses a `pf` anchor of its own
