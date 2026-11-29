@@ -1,7 +1,8 @@
 # Upgrading Vortix
 
-Vortix 0.5.0 and later show these steps once, in the dashboard, the first time
-you run `sudo vortix` after upgrading. This page is the full version.
+After an upgrade, Vortix 0.5.0 and later show the steps your computer needs: the dashboard
+until you press `y`, and every command (except under `-q`) until one runs with `sudo`. This
+page is the full version.
 
 ## Upgrading from 0.4.3 to 0.5.0
 
