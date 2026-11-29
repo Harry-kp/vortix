@@ -291,8 +291,10 @@ pub fn spawn_telemetry_worker(
 
         // Wait for the poll interval, but wake up immediately if nudged.
         // Drain any extra nudges that accumulated while we were fetching.
-        if let Ok(next) = nudge_rx.recv_timeout(config.poll_rate) {
-            epoch = epoch.max(next);
+        match nudge_rx.recv_timeout(config.poll_rate) {
+            Ok(next) => epoch = epoch.max(next),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => return,
         }
         while let Ok(next) = nudge_rx.try_recv() {
             epoch = epoch.max(next);
@@ -1006,6 +1008,29 @@ mod tests {
 
     /// The poll cadence must not turn a standing outage into a per-poll
     /// event-log line. One line on the way in, one on the way out.
+    /// Once the app drops its nudge sender the worker must stop, not poll
+    /// the providers back to back for as long as the process lives.
+    #[test]
+    fn the_worker_stops_when_the_app_hangs_up() {
+        let (url, stop) = spawn_echo_server("203.0.113.9");
+        let mut cfg = probe_config(&url);
+        cfg.poll_rate = Duration::from_secs(60);
+        let (rx, nudge) = spawn_telemetry_worker(cfg);
+        drop(nudge);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut polls = 0;
+        let stopped = loop {
+            match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok((_, TelemetryUpdate::EgressIdentity(_))) => polls += 1,
+                Ok(_) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break true,
+                Err(mpsc::RecvTimeoutError::Timeout) => break false,
+            }
+        };
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(stopped && polls <= 1, "{polls} polls in 5 s after hang-up");
+    }
+
     #[test]
     fn a_standing_outage_is_announced_once_not_once_per_poll() {
         let (tx, rx) = test_channel();
