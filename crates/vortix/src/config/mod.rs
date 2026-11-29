@@ -371,6 +371,12 @@ pub fn load_config(config_dir: &Path) -> Result<AppConfig, String> {
         .map_err(|e| format!("Invalid config at {}: {e}", config_path.display()))?;
     let invalid = if config.tick_rate == 0 {
         Some("tick_rate must be at least 1 millisecond")
+    } else if config.telemetry_poll_rate == 0 {
+        Some("telemetry_poll_rate must be at least 1 second")
+    } else if config.api_timeout == 0 {
+        Some("api_timeout must be at least 1 second")
+    } else if config.ping_timeout == 0 {
+        Some("ping_timeout must be at least 1 second")
     } else if crate::logger::parse_log_level(&config.log_level).is_none() {
         Some("log_level must be debug, info, warning or error")
     } else {
@@ -1335,10 +1341,13 @@ ip_api_fallbacks = ["https://fallback1.example.com"]
     }
 
     #[test]
-    fn load_config_rejects_a_zero_tick_rate_and_an_unknown_log_level() {
+    fn load_config_rejects_a_zero_interval_and_an_unknown_log_level() {
         let dir = tempfile::tempdir().unwrap();
         for (body, key) in [
             ("tick_rate = 0\n", "tick_rate"),
+            ("telemetry_poll_rate = 0\n", "telemetry_poll_rate"),
+            ("api_timeout = 0\n", "api_timeout"),
+            ("ping_timeout = 0\n", "ping_timeout"),
             ("log_level = \"loud\"\n", "log_level"),
         ] {
             std::fs::write(dir.path().join("config.toml"), body).unwrap();
