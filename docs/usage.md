@@ -318,7 +318,8 @@ No install channel installs completions yet, so run these after installing, and 
 upgrade that adds commands or flags.
 
 `update` works only for a copy in `~/.cargo/bin` (Cargo or the shell installer). For any other
-install it exits 1 and names the right way, such as `brew upgrade vortix`.
+install it exits 1 and names the right way, such as `brew upgrade vortix`,
+`npm install -g @harry-kp/vortix@latest` or the latest release's download page.
 
 ## JSON and exit codes
 

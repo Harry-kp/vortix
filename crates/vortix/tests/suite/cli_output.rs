@@ -152,3 +152,28 @@ fn show_and_list_give_the_same_profile_id() {
         listed
     );
 }
+
+#[test]
+fn update_names_how_an_npm_or_downloaded_copy_updates() {
+    let dir = tempfile::tempdir().unwrap();
+    for (sub, expected) in [
+        (
+            "node_modules/@harry-kp/vortix/vendor/x",
+            "npm install -g @harry-kp/vortix@latest",
+        ),
+        ("downloads", "releases/latest"),
+    ] {
+        let bin = dir.path().join(sub).join("vortix");
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        std::fs::copy(env!("CARGO_BIN_EXE_vortix"), &bin).unwrap();
+        let out = Command::new(&bin)
+            .arg("-C")
+            .arg(dir.path())
+            .arg("update")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains(expected), "{sub}: {stderr}");
+    }
+}

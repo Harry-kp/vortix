@@ -226,7 +226,9 @@ pub(crate) fn detect_install_method() -> String {
 
 /// Determine install method from an executable path string.
 fn install_method_from_path(exe: &str) -> &'static str {
-    if exe.contains("/.cargo/bin/") {
+    if exe.contains("/node_modules/") {
+        "npm"
+    } else if exe.contains("/.cargo/bin/") {
         "cargo install"
     } else if exe.contains("/opt/homebrew/") || exe.contains("/usr/local/Cellar/") {
         "homebrew"
@@ -751,6 +753,12 @@ mod tests {
         assert_eq!(
             install_method_from_path("/home/user/vortix/target/release/vortix"),
             "built from source"
+        );
+        assert_eq!(
+            install_method_from_path(
+                "/opt/homebrew/lib/node_modules/@harry-kp/vortix/vendor/aarch64-apple-darwin/vortix"
+            ),
+            "npm"
         );
         assert_eq!(
             install_method_from_path("/some/random/path/vortix"),

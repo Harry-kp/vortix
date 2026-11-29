@@ -791,6 +791,11 @@ fn handle_update(mode: OutputMode) {
         let how = match method.as_str() {
             "homebrew" => "run: brew upgrade vortix".to_string(),
             "built from source" => "pull and rebuild the checkout".to_string(),
+            "npm" => "run: npm install -g @harry-kp/vortix@latest".to_string(),
+            "binary" => {
+                "download the latest release: https://github.com/Harry-kp/vortix/releases/latest"
+                    .to_string()
+            }
             other => format!("update it the way you installed it ({other})"),
         };
         print_error_and_exit(
