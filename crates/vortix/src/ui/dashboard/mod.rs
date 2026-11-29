@@ -674,6 +674,31 @@ mod overlay_tests {
         }
     }
 
+    /// A long profile name in the sign-in form is shortened inside its border
+    /// and still says which protocol is asking.
+    #[test]
+    fn a_long_name_in_the_sign_in_form_stays_inside_it() {
+        let mut app = App::new_test();
+        app.input_mode = InputMode::AuthPrompt {
+            profile_id: crate::profile::ProfileId::new("p"),
+            profile_name: "us-east-corporate-gateway-with-a-very-long-profile-name".into(),
+            username: crate::app::state::SecretText::default(),
+            username_cursor: 0,
+            password: crate::app::state::SecretText::default(),
+            password_cursor: 0,
+            otp: crate::app::state::SecretText::default(),
+            otp_cursor: 0,
+            focused_field: crate::app::AuthField::Username,
+            save_credentials: true,
+            connect_after: true,
+            static_challenge_prompt: None,
+            reveal_secrets: false,
+        };
+        let screen = render(&mut app);
+        assert!(screen.contains("us-east-corporate"), "{screen}");
+        assert!(screen.contains("·  OpenVPN"), "{screen}");
+    }
+
     fn switch(current: &str, to: &str, shared: Vec<crate::cidr::Cidr>) -> InputMode {
         InputMode::ConfirmSwitch {
             current_id: crate::profile::ProfileId::new(current),

@@ -274,17 +274,21 @@ pub mod auth {
         let mut text: Vec<Line> = Vec::with_capacity(if has_otp_field { 12 } else { 10 });
 
         text.push(Line::from(""));
+        let protocol = crate::profile::ProtocolKind::OpenVpn.to_string();
         text.push(Line::from(vec![
             Span::raw("   "),
             Span::styled(
-                profile_name.to_string(),
+                crate::ui::helpers::truncate_to_width(
+                    profile_name,
+                    usize::from(inner.width).saturating_sub(3 + 5 + protocol.len()),
+                ),
                 Style::default()
                     .fg(theme::current().accent_primary)
                     .add_modifier(Modifier::BOLD),
             ),
             Span::styled("  ·  ", Style::default().fg(theme::current().inactive)),
             Span::styled(
-                crate::profile::ProtocolKind::OpenVpn.to_string(),
+                protocol,
                 Style::default().fg(theme::current().text_secondary),
             ),
         ]));
