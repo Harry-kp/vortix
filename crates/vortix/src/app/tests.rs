@@ -1093,6 +1093,22 @@ fn test_end_in_sidebar_moves_to_last_profile() {
     assert_eq!(app.profile_list_state.selected(), Some(2));
 }
 
+/// `k` while the log follows its end steps up one line from the end, even
+/// after `g` then `G` left the old position behind.
+#[test]
+fn up_from_a_following_log_steps_one_line_from_the_end() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let mut app = test_app();
+    app.focused_panel = FocusedPanel::Logs;
+    app.logs_max_scroll = 50;
+    app.handle_key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE));
+    app.handle_key(KeyEvent::new(KeyCode::Char('G'), KeyModifiers::NONE));
+    app.handle_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE));
+    assert_eq!(app.logs_scroll, 49);
+    assert!(!app.logs_auto_scroll);
+}
+
 #[test]
 fn test_home_in_logs_scrolls_to_top() {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};

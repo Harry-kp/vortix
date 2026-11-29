@@ -183,6 +183,10 @@ impl App {
 
     /// Step the Event Log up, which stops following the tail.
     pub(crate) fn scroll_logs_up(&mut self) {
+        // Following shows the end, whatever `logs_scroll` last held.
+        if self.logs_auto_scroll {
+            self.logs_scroll = self.logs_max_scroll;
+        }
         self.logs_auto_scroll = false;
         self.logs_scroll = self.logs_scroll.saturating_sub(1);
     }
