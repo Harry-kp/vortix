@@ -307,7 +307,9 @@ fn render_empty_state(frame: &mut Frame, inner: Rect) {
         ]),
     ];
     frame.render_widget(
-        Paragraph::new(empty_msg).alignment(Alignment::Center),
+        Paragraph::new(empty_msg)
+            .alignment(Alignment::Center)
+            .wrap(ratatui::widgets::Wrap { trim: true }),
         inner,
     );
 }
@@ -458,6 +460,15 @@ mod tests {
             out.contains("No VPNs yet"),
             "expected empty-state copy, got:\n{out}"
         );
+    }
+
+    /// The sidebar is 19 columns wide in a 60-column terminal: the hint
+    /// wraps between words instead of losing "add a VPN".
+    #[test]
+    fn the_empty_state_hint_wraps_in_a_narrow_sidebar() {
+        let mut app = App::new_test();
+        let out = render_to_string(&mut app, 19, 10);
+        assert!(out.contains("add a VPN"), "{out}");
     }
 
     /// The sidebar is 26 columns wide in an 80-column terminal.
