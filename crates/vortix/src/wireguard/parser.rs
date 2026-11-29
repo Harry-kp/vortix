@@ -45,6 +45,8 @@ pub struct WgParsedProfile {
     /// The `[Interface]` section set a `PrivateKey`.
     pub has_private_key: bool,
     pub mtu: Option<u32>,
+    /// The `[Interface]` section sets a `FwMark` other than `off`.
+    pub fwmark: bool,
     pub peers: Vec<WgPeer>,
 }
 
@@ -169,6 +171,8 @@ pub fn parse_wg_conf(text: &str) -> Result<WgParsedProfile, ParseError> {
                     );
                 } else if key.eq_ignore_ascii_case("MTU") {
                     profile.mtu = value.parse::<u32>().ok();
+                } else if key.eq_ignore_ascii_case("FwMark") {
+                    profile.fwmark = !value.is_empty() && !value.eq_ignore_ascii_case("off");
                 } else if key.eq_ignore_ascii_case("PreUp")
                     || key.eq_ignore_ascii_case("PostUp")
                     || key.eq_ignore_ascii_case("PreDown")
@@ -252,6 +256,14 @@ pub(crate) fn parse_endpoint_host(value: &str) -> Option<(String, u16)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fwmark_is_set_unless_off_or_commented() {
+        assert!(with_interface_line("fwmark = 0xca6c").fwmark);
+        assert!(!with_interface_line("FwMark = off").fwmark);
+        assert!(!with_interface_line("# FwMark = 51820").fwmark);
+        assert!(!with_interface_line("MTU = 1420").fwmark);
+    }
 
     fn with_interface_line(line: &str) -> WgParsedProfile {
         parse_wg_conf(&format!(

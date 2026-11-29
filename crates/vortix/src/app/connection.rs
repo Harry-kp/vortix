@@ -486,6 +486,7 @@ pub(crate) fn test_view(name: &str, phase: Phase) -> TunnelView {
         since: std::time::SystemTime::UNIX_EPOCH,
         routes: Vec::new(),
         dns: Vec::new(),
+        fwmark: false,
         details: crate::tunnel::DetailedConnectionInfo::default(),
         health: crate::tunnel::ConnectionHealth::default(),
     }

@@ -664,39 +664,13 @@ fn awaiting_input_hint() -> Line<'static> {
     ])
 }
 
-/// Persistent fwmark warning.
-///
-/// Render the warning when **all** of the following hold:
-/// * focused tunnel's profile uses `WireGuard`
-/// * focused tunnel is *not* the primary (i.e., it's a secondary)
-/// * the engine snapshot currently has a primary tunnel (`engine snapshot.primary()` ↔
-///   the kernel default route holder)
-/// * the focused tunnel's on-disk config does not declare any `FwMark`
-///   directive
-///
-/// Returns `None` when any condition fails — the line is conjunctive.
+/// Persistent fwmark warning for a `WireGuard` secondary without `FwMark`
+/// while another tunnel holds the default route.
 fn fwmark_warning_line(app: &App, snap: &TunnelView) -> Option<Line<'static>> {
-    // Bail if focused tunnel is the primary (warning only applies to
-    // secondaries that are at fwmark-hijack risk against the primary).
-    let primary = app.primary_id()?;
-    if primary == &snap.profile_id {
-        return None;
-    }
-
-    // Look up the profile to learn protocol + config path.
-    let profile = app
-        .runtime
-        .profiles
-        .iter()
-        .find(|p| p.id == snap.profile_id)?;
-    if profile.protocol != ProtocolKind::WireGuard {
-        return None;
-    }
-
-    // Best-effort config read. If the file is unreadable we don't render
-    // the warning (no signal == no false positive).
-    let raw = std::fs::read_to_string(&profile.config_path).ok()?;
-    if config_has_fwmark(&raw) {
+    if snap.protocol != ProtocolKind::WireGuard
+        || snap.fwmark
+        || app.primary_id()? == &snap.profile_id
+    {
         return None;
     }
 
@@ -713,26 +687,6 @@ fn fwmark_warning_line(app: &App, snap: &TunnelView) -> Option<Line<'static>> {
             Style::default().fg(theme::current().text_secondary),
         ),
     ]))
-}
-
-/// `true` when the raw WG config text contains a `FwMark` directive
-/// (case-insensitive, ignoring leading whitespace and `#`-comment lines).
-fn config_has_fwmark(raw: &str) -> bool {
-    for line in raw.lines() {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with('#') || trimmed.starts_with(';') {
-            continue;
-        }
-        // Match `FwMark` followed by optional whitespace and `=`.
-        let lower = trimmed.to_ascii_lowercase();
-        if let Some(rest) = lower.strip_prefix("fwmark") {
-            let rest = rest.trim_start();
-            if rest.starts_with('=') {
-                return true;
-            }
-        }
-    }
-    false
 }
 
 /// Wide enough (zoomed) for every column; narrower, one short status each.
@@ -959,7 +913,7 @@ mod tests {
     use crate::profile::ProfileId;
     use crate::profile::ProtocolKind;
     use std::path::PathBuf;
-    use std::time::{Duration, SystemTime};
+    use std::time::Duration;
     use tempfile::TempDir;
 
     fn v4(s: &str) -> Cidr {
@@ -1429,32 +1383,6 @@ mod tests {
         assert!(s.contains("Reconnecting via Primary"), "got: {s}");
     }
 
-    // ───────────── config_has_fwmark ─────────────
-
-    #[test]
-    fn config_has_fwmark_recognises_directive() {
-        let cfg = "[Interface]\nAddress = 10.0.0.2/32\nFwMark = 51820\n";
-        assert!(config_has_fwmark(cfg));
-    }
-
-    #[test]
-    fn config_has_fwmark_case_insensitive() {
-        let cfg = "[Interface]\nfwmark = 0xca6c\n";
-        assert!(config_has_fwmark(cfg));
-    }
-
-    #[test]
-    fn config_has_fwmark_returns_false_when_missing() {
-        let cfg = "[Interface]\nAddress = 10.0.0.2/32\n[Peer]\nAllowedIPs = 10.0.0.0/8\n";
-        assert!(!config_has_fwmark(cfg));
-    }
-
-    #[test]
-    fn config_has_fwmark_ignores_comments() {
-        let cfg = "[Interface]\n# FwMark = 51820\n; FwMark = 999\n";
-        assert!(!config_has_fwmark(cfg));
-    }
-
     // ───────────── render: focus-driven snapshot lookup ─────────────
 
     #[test]
@@ -1573,16 +1501,6 @@ mod tests {
     // ───────────── fwmark warning conjunctive condition ─────────────
 
     #[test]
-    fn fwmark_warning_suppressed_when_secondary_config_has_fwmark() {
-        // Even if primary holds 0/0, a secondary that *does* declare
-        // FwMark in its config should NOT trigger the warning. Pure-
-        // function check via config_has_fwmark covered above; this test
-        // documents the boolean intent.
-        let cfg = "[Interface]\nFwMark = 51820\n";
-        assert!(config_has_fwmark(cfg));
-    }
-
-    #[test]
     fn focused_primary_renders_primary_role_with_zero_slash_zero() {
         let mut app = App::new_test();
         let dir = TempDir::new().expect("tmpdir");
@@ -1685,23 +1603,10 @@ mod tests {
         );
     }
 
+    /// The warning comes from the engine's parsed profile; the renderer reads no file.
     #[test]
-    fn fwmark_warning_renders_for_wg_secondary_when_primary_holds_default_and_no_fwmark() {
+    fn fwmark_warning_follows_the_parsed_profile_for_a_wg_secondary() {
         let mut app = App::new_test();
-        let dir = TempDir::new().expect("tmpdir");
-        let primary_cfg = dir.path().join("corp.conf");
-        std::fs::write(&primary_cfg, "[Interface]\nFwMark = 51820\n").unwrap();
-        let secondary_cfg = dir.path().join("lab.conf");
-        // Secondary config does NOT have FwMark.
-        std::fs::write(
-            &secondary_cfg,
-            "[Interface]\nAddress = 10.0.0.2/32\n[Peer]\nAllowedIPs = 10.0.0.0/8\n",
-        )
-        .unwrap();
-        app.runtime.profiles = vec![
-            make_profile("corp", primary_cfg),
-            make_profile("lab", secondary_cfg),
-        ];
         insert_connected(&mut app, "corp", "utun7", vec![v4("0.0.0.0/0")]);
         insert_connected(&mut app, "lab", "utun8", vec![v4("10.0.0.0/8")]);
         std::sync::Arc::make_mut(&mut app.control_snapshot).primary = Some(ProfileId::new("corp"));
@@ -1712,18 +1617,16 @@ mod tests {
         let s: String = l.spans.iter().map(|sp| sp.content.as_ref()).collect();
         assert!(s.contains("Fwmark"));
         assert!(s.contains("docs/usage.md"));
-        let _ = (Duration::from_secs(0), SystemTime::now());
+
+        let mut marked = lab_snap.clone();
+        marked.fwmark = true;
+        assert!(fwmark_warning_line(&app, &marked).is_none());
     }
 
     #[test]
     fn fwmark_warning_suppressed_when_focused_is_primary() {
         let mut app = App::new_test();
-        let dir = TempDir::new().expect("tmpdir");
-        let cfg = dir.path().join("corp.conf");
-        std::fs::write(&cfg, "[Interface]\nAddress = 10.0.0.2/32\n").unwrap();
-        app.runtime.profiles = vec![make_profile("corp", cfg)];
         insert_connected(&mut app, "corp", "utun7", vec![v4("0.0.0.0/0")]);
-
         std::sync::Arc::make_mut(&mut app.control_snapshot).primary = Some(ProfileId::new("corp"));
 
         let snap = app.tunnel(&ProfileId::new("corp")).expect("snap");

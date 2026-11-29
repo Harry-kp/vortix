@@ -60,9 +60,9 @@ with code 4 and "Another Vortix process is managing VPN state". Quit the dashboa
 
 A WireGuard tunnel that is not the primary, while another tunnel is, shows
 `⚠ Fwmark hijack risk: add 'FwMark = 51820' to your WG config` until its profile has a `FwMark`
-line. Without one, the tunnel's own encrypted traffic to its server can be routed through the
-primary tunnel. Vortix only checks that the line exists, and reads the imported copy, so
-re-import the profile after editing it.
+line (other than `off`). Without one, the tunnel's own encrypted traffic to its server can be
+routed through the primary tunnel. Vortix reads the imported copy when the tunnel connects, so
+re-import the profile and reconnect after editing it.
 
 ### Security Guard
 

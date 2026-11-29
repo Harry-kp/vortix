@@ -1253,6 +1253,7 @@ impl Engine {
                 since: tunnel.since,
                 routes: tunnel.spec.routes.iter().copied().collect(),
                 dns: tunnel.spec.dns.servers.clone(),
+                fwmark: tunnel.spec.fwmark,
                 details: scan
                     .and_then(|scan| session(&scan.sessions, &tunnel.spec.name))
                     .map(|session| session.details.clone())

@@ -29,6 +29,8 @@ pub struct Spec {
     pub group: Option<u32>,
     /// The mark that daemon puts on its own traffic, which the firewall lets out.
     pub mark: Option<u32>,
+    /// A `WireGuard` profile that sets its own `FwMark`.
+    pub fwmark: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -492,6 +494,7 @@ mod tests {
         Spec {
             mark: None,
             group: None,
+            fwmark: false,
             profile_id: ProfileId::new(id),
             name: id.into(),
             protocol: ProtocolKind::OpenVpn,

@@ -97,6 +97,8 @@ pub struct TunnelView {
     pub since: SystemTime,
     pub routes: Vec<Cidr>,
     pub dns: Vec<IpAddr>,
+    /// A `WireGuard` profile that sets its own `FwMark`.
+    pub fwmark: bool,
     pub details: DetailedConnectionInfo,
     pub health: crate::tunnel::ConnectionHealth,
 }

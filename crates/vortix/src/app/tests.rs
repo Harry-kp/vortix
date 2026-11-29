@@ -51,6 +51,7 @@ fn set_phase(app: &mut App, name: &str, phase: crate::control::Phase) {
         since: std::time::SystemTime::UNIX_EPOCH,
         routes: Vec::new(),
         dns: Vec::new(),
+        fwmark: false,
         details: crate::tunnel::DetailedConnectionInfo {
             interface: "wg0".to_owned(),
             interface_authoritative: true,
@@ -2454,6 +2455,7 @@ fn an_unexpected_drop_counts_once() {
         since: std::time::SystemTime::UNIX_EPOCH,
         routes: Vec::new(),
         dns: Vec::new(),
+        fwmark: false,
         details: crate::tunnel::DetailedConnectionInfo::default(),
         health: crate::tunnel::ConnectionHealth::default(),
     };

@@ -158,6 +158,7 @@ fn parse(
     let mut server_ips = BTreeSet::new();
     let mut group = None;
     let mut mark = None;
+    let mut fwmark = false;
     let mut resolve = |host: &str, port: u16, servers: &mut BTreeSet<IpAddr>| {
         if let Some(address) = cache.resolve(host, port) {
             servers.insert(address);
@@ -179,6 +180,7 @@ fn parse(
                     resolve(host, port, &mut server_ips);
                 }
             }
+            fwmark = parsed.fwmark;
             (ProtocolKind::WireGuard, parsed.dns_request())
         }
         ProtocolKind::OpenVpn => {
@@ -219,6 +221,7 @@ fn parse(
         dns,
         group,
         mark,
+        fwmark,
     })
 }
 
