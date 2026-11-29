@@ -1021,17 +1021,22 @@ impl Engine {
             }
         });
         std::thread::spawn(move || {
-            let result = tunnels::start(
-                &settings,
-                &ownership,
-                &profile,
-                generation,
-                credentials,
-                TunnelExecutionContext {
-                    cancellation: cancel,
-                    deadline: Instant::now() + timeout,
-                    progress: Some(progress),
+            let result = caught(
+                || {
+                    tunnels::start(
+                        &settings,
+                        &ownership,
+                        &profile,
+                        generation,
+                        credentials,
+                        TunnelExecutionContext {
+                            cancellation: cancel,
+                            deadline: Instant::now() + timeout,
+                            progress: Some(progress),
+                        },
+                    )
                 },
+                || Err(StartError::Failed("the connect panicked".into())),
             );
             let _ = tx.send(Msg::Event(Box::new(Event::Started {
                 profile_id,
@@ -1049,9 +1054,7 @@ impl Engine {
         });
     }
 
-    /// Tear `live` down off the engine thread and report it as `event`. The
-    /// event arrives even if the teardown panics, or the tunnel would stay
-    /// stopping (or its retry never run).
+    /// Tear `live` down off the engine thread and report it as `event`.
     fn spawn_teardown(
         &self,
         profile_id: &ProfileId,
@@ -1067,12 +1070,11 @@ impl Engine {
                 kind: live.kind.clone(),
                 handle: live.handle.clone(),
             };
-            let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                tunnels::stop(&settings, &ownership, live)
-            })) {
-                Ok(result) => result.map_err(|error| (backup, error)),
-                Err(_) => Err((backup, "the teardown panicked".into())),
-            };
+            let result = caught(
+                || tunnels::stop(&settings, &ownership, live),
+                || Err("the teardown panicked".into()),
+            )
+            .map_err(|error| (backup, error));
             let _ = tx.send(Msg::Event(Box::new(event(profile_id, result))));
         });
     }
@@ -1633,10 +1635,22 @@ fn start_hooks(config_dir: &std::path::Path) -> Result<Option<Hooks>, String> {
     Ok(started.map(|(runner, diagnostics)| (runtime, runner, diagnostics)))
 }
 
+/// A worker's result, or `panicked()` if it panics: its event must still
+/// arrive, or the tunnel would stay starting or stopping.
+fn caught<T>(work: impl FnOnce() -> T, panicked: impl FnOnce() -> T) -> T {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|_| panicked())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::tunnel::RoutedNetwork;
+
+    #[test]
+    fn a_panicking_worker_still_reports_a_result() {
+        assert_eq!(caught(|| 1, || 2), 1);
+        assert_eq!(caught(|| panic!("worker"), || 2), 2);
+    }
 
     fn network(range: &str, selected: bool) -> RoutedNetwork {
         RoutedNetwork {
