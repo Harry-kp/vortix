@@ -81,57 +81,6 @@ impl KillSwitchMode {
         }
     }
 
-    /// The desired `KillSwitchState` for this mode given the current
-    /// connection status and the previous state. The canonical control
-    /// service combines this policy decision with authenticated platform
-    /// read-back before publishing effective protection truth.
-    ///
-    /// | Mode       | `is_connected` | `old_state`   | result     |
-    /// |------------|----------------|---------------|------------|
-    /// | `Off`      | (any)          | (any)         | `Disabled` |
-    /// | `Auto`     | true           | (any)         | `Armed`    |
-    /// | `Auto`     | false          | Blocking/Degraded | `Blocking` |
-    /// | `Auto`     | false          | Disabled/Armed | `Armed`    |
-    /// | `AlwaysOn` | (any)          | (any)         | `Blocking` |
-    ///
-    /// `AlwaysOn` always resolves to `Blocking` — the firewall stays
-    /// engaged whether the VPN is up or down. That's the canonical
-    /// Linux killswitch shape; tested by
-    /// `tests/integration/killswitch.sh`.
-    ///
-    /// # What the canonical control service delivers
-    ///
-    /// This is the policy the deprecated direct shim applies. The canonical
-    /// control service publishes effective state from firewall read-back
-    /// instead, so it delivers every row above *except* `Auto` + not
-    /// connected ⇒ `Blocking`: the pre-tunnel barrier does engage the
-    /// firewall on an unexpected drop, but it installs it without a gate
-    /// read-back, so no evidence reaches the snapshot to report it with.
-    /// See P0-22 in `docs/manual-testing/P0.md`.
-    #[must_use]
-    pub const fn desired_state(
-        self,
-        old_state: KillSwitchState,
-        is_connected: bool,
-    ) -> KillSwitchState {
-        match self {
-            Self::Off => KillSwitchState::Disabled,
-            Self::Auto => {
-                if is_connected {
-                    KillSwitchState::Armed
-                } else if matches!(
-                    old_state,
-                    KillSwitchState::Blocking | KillSwitchState::Degraded
-                ) {
-                    KillSwitchState::Blocking
-                } else {
-                    KillSwitchState::Armed
-                }
-            }
-            Self::AlwaysOn => KillSwitchState::Blocking,
-        }
-    }
-
     /// Two-line "what happens when …" explainer, suitable for the
     /// Security Guard panel.
     ///
@@ -149,7 +98,7 @@ impl KillSwitchMode {
             ),
             Self::AlwaysOn => (
                 "VPN up: only tunnel traffic permitted.",
-                "VPN down: no internet at all (canonical kill-switch shape).",
+                "VPN down: no internet until a VPN is back up.",
             ),
         }
     }
@@ -257,80 +206,6 @@ mod mode_tests {
             KillSwitchState::Degraded.status_detail(),
             Some("firewall policy unverified")
         );
-    }
-
-    #[test]
-    fn off_mode_always_disabled() {
-        for old in [
-            KillSwitchState::Disabled,
-            KillSwitchState::Armed,
-            KillSwitchState::Blocking,
-            KillSwitchState::Degraded,
-        ] {
-            for is_connected in [false, true] {
-                assert_eq!(
-                KillSwitchMode::Off.desired_state(old, is_connected),
-                KillSwitchState::Disabled,
-                "Off should always resolve to Disabled (old={old:?}, is_connected={is_connected})"
-            );
-            }
-        }
-    }
-
-    #[test]
-    fn auto_mode_is_armed_when_connected_blocking_when_dropped() {
-        // Connected → Armed (watching).
-        assert_eq!(
-            KillSwitchMode::Auto.desired_state(KillSwitchState::Armed, true),
-            KillSwitchState::Armed
-        );
-        // Not connected from a fresh state → Armed.
-        assert_eq!(
-            KillSwitchMode::Auto.desired_state(KillSwitchState::Disabled, false),
-            KillSwitchState::Armed
-        );
-        assert_eq!(
-            KillSwitchMode::Auto.desired_state(KillSwitchState::Armed, false),
-            KillSwitchState::Armed
-        );
-        // Not connected from a Blocking state → stays Blocking (preserves
-        // the post-drop block until user reconnects or releases).
-        assert_eq!(
-            KillSwitchMode::Auto.desired_state(KillSwitchState::Blocking, false),
-            KillSwitchState::Blocking
-        );
-        assert_eq!(
-            KillSwitchMode::Auto.desired_state(KillSwitchState::Degraded, false),
-            KillSwitchState::Blocking,
-            "degraded prior blocking intent must retry verification"
-        );
-    }
-
-    /// Regression for the `AlwaysOn` killswitch semantic fix (commit
-    /// `34f07e3`). Pre-fix, `AlwaysOn + is_connected → Armed` left the
-    /// firewall NOT engaged — the gap between a drop and reconnect
-    /// could leak. The integration test `tests/integration/killswitch.sh`
-    /// catches the kernel-level miss; this test catches the policy
-    /// decision at the pure-function level so a regression fires
-    /// here first.
-    #[test]
-    fn always_on_resolves_to_blocking_regardless_of_connection_or_history() {
-        for old in [
-            KillSwitchState::Disabled,
-            KillSwitchState::Armed,
-            KillSwitchState::Blocking,
-            KillSwitchState::Degraded,
-        ] {
-            for is_connected in [false, true] {
-                assert_eq!(
-                    KillSwitchMode::AlwaysOn.desired_state(old, is_connected),
-                    KillSwitchState::Blocking,
-                    "AlwaysOn must always resolve to Blocking — that's the \
-                 whole point of the mode. old={old:?}, \
-                 is_connected={is_connected}"
-                );
-            }
-        }
     }
 
     /// `cli_verb` ↔ `from_cli_verb` round-trip on every variant. Pins
