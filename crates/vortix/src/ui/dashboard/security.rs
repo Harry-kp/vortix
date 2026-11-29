@@ -1031,12 +1031,7 @@ fn build_protected_audit(s: &PanelState) -> Vec<Line<'static>> {
         lines.push(section_header("Defense"));
     }
 
-    let (ks_sigil, ks_subline) = killswitch_visuals(s.killswitch_mode, s.killswitch_state);
-    let ks_value = killswitch_value(s.killswitch_mode, s.killswitch_state);
-    lines.push(audit_row("Killswitch", &ks_value, ks_sigil, w));
-    if let Some(why) = ks_subline {
-        lines.extend(alarm_subline(why, w));
-    }
+    push_killswitch_row(&mut lines, s.killswitch_mode, s.killswitch_state, w);
 
     let cipher_strength = classify_cipher(&s.encryption);
     let encryption_value = format!("{} · {}", s.encryption, cipher_strength.label());
@@ -1096,12 +1091,7 @@ fn build_partial_audit(s: &PanelState) -> Vec<Line<'static>> {
         lines.push(section_header("Defense"));
     }
 
-    let (ks_sigil, ks_subline) = killswitch_visuals(s.killswitch_mode, s.killswitch_state);
-    let ks_value = killswitch_value(s.killswitch_mode, s.killswitch_state);
-    lines.push(audit_row("Killswitch", &ks_value, ks_sigil, w));
-    if let Some(why) = ks_subline {
-        lines.extend(alarm_subline(why, w));
-    }
+    push_killswitch_row(&mut lines, s.killswitch_mode, s.killswitch_state, w);
 
     if s.encryption != "N/A" {
         let cipher_strength = classify_cipher(&s.encryption);
@@ -1194,15 +1184,12 @@ fn build_exposed_audit(app: &App, inner_width: u16) -> Vec<Line<'static>> {
 
     lines.push(Line::from(""));
 
-    lines.push(audit_row(
-        "Killswitch",
-        killswitch_mode_label(app.control_snapshot.kill_switch),
-        match app.control_snapshot.kill_switch {
-            KillSwitchMode::Off => Sigil::AlarmError,
-            _ => Sigil::OkMuted,
-        },
+    push_killswitch_row(
+        &mut lines,
+        app.control_snapshot.kill_switch,
+        app.control_snapshot.kill_switch_state,
         w,
-    ));
+    );
     // Shown only where it fits whole, so a short panel sheds it as one row.
     if CONNECT_HINT.chars().count() <= w {
         lines.push(Line::from(""));
@@ -1217,8 +1204,22 @@ fn build_exposed_audit(app: &App, inner_width: u16) -> Vec<Line<'static>> {
 
 // ── Killswitch row helpers ──────────────────────────────────────────────────
 
-fn killswitch_mode_label(mode: KillSwitchMode) -> &'static str {
-    mode.display_name()
+fn push_killswitch_row(
+    lines: &mut Vec<Line<'static>>,
+    mode: KillSwitchMode,
+    state: KillSwitchState,
+    w: usize,
+) {
+    let (sigil, why) = killswitch_visuals(mode, state);
+    lines.push(audit_row(
+        "Killswitch",
+        &killswitch_value(mode, state),
+        sigil,
+        w,
+    ));
+    if let Some(why) = why {
+        lines.extend(alarm_subline(why, w));
+    }
 }
 
 fn killswitch_value(mode: KillSwitchMode, state: KillSwitchState) -> String {
@@ -1560,6 +1561,39 @@ mod tests {
         for label in ["Real IP", "DNS"] {
             assert!(row_named(&lines, label).contains("checking…"), "{label}");
             assert_ne!(sigil_of(&lines, label), "✓", "{label}");
+        }
+    }
+
+    /// With no VPN up the kill switch row still reports its state, as the
+    /// header does: a failed firewall is not shown as a working mode.
+    #[test]
+    fn the_exposed_kill_switch_row_reports_its_state() {
+        for (mode, state, value) in [
+            (
+                KillSwitchMode::AlwaysOn,
+                KillSwitchState::Degraded,
+                "Degraded",
+            ),
+            (
+                KillSwitchMode::Auto,
+                KillSwitchState::Blocking,
+                "VPN dropped",
+            ),
+            (
+                KillSwitchMode::AlwaysOn,
+                KillSwitchState::Blocking,
+                "VPN-only",
+            ),
+        ] {
+            let mut app = App::new_test();
+            let snapshot = std::sync::Arc::make_mut(&mut app.control_snapshot);
+            snapshot.kill_switch = mode;
+            snapshot.kill_switch_state = state;
+            let lines = build_exposed_audit(&app, 40);
+            let row = row_named(&lines, "Killswitch");
+            assert!(row.contains(value), "{row}");
+            let (sigil, _) = killswitch_visuals(mode, state);
+            assert_eq!(sigil_of(&lines, "Killswitch"), sigil.glyph(), "{row}");
         }
     }
 
