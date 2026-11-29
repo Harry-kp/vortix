@@ -258,7 +258,7 @@ pub(super) enum DnsSetting {
     Domains(Vec<String>),
 }
 
-/// The DNS an option sets: `dhcp-option DNS|DOMAIN|DOMAIN-SEARCH`, or
+/// The DNS an option sets: `dhcp-option DNS|DNS6|DOMAIN|DOMAIN-SEARCH`, or
 /// `OpenVPN` 2.6's `dns server N address` and `dns search-domains`. `Ok(None)`
 /// for any other option, a dashed one included; `Err` for one of these that is
 /// malformed.
@@ -275,7 +275,7 @@ pub(super) fn dns_setting<'a>(
         }
     };
     match (directive, tokens.next()) {
-        ("dhcp-option", Some("DNS")) => {
+        ("dhcp-option", Some("DNS" | "DNS6")) => {
             let server = tokens
                 .next()
                 .and_then(|value| value.parse().ok())
@@ -775,6 +775,17 @@ mod tests {
         assert_eq!(
             p.dns_search_domains,
             vec!["corp.example", "dev.example", "lab.example"]
+        );
+    }
+
+    /// A server with IPv6 pushes its resolver as `DNS6`; ignoring it left an
+    /// IPv6-only DNS push with no resolver at all.
+    #[test]
+    fn an_ipv6_resolver_pushed_as_dns6_is_a_resolver() {
+        let p = parse_ovpn_conf("dhcp-option DNS6 2001:db8::53\n").unwrap();
+        assert_eq!(
+            p.dns_servers,
+            vec!["2001:db8::53".parse::<std::net::IpAddr>().unwrap()]
         );
     }
 
