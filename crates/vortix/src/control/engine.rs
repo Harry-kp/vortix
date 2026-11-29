@@ -933,10 +933,16 @@ impl Engine {
         self.hook(HookEvent::Disconnected, profile_id);
         if restart.is_some() {
             let need = self.need(profile_id);
-            let spec = self
-                .entries
-                .get(profile_id)
-                .and_then(|entry| entry.spec.clone().ok());
+            let spec = match self.entries.get(profile_id).map(|entry| entry.spec.clone()) {
+                Some(Ok(spec)) => Some(spec),
+                Some(Err(error)) => {
+                    let text = format!("'{name}' cannot be used: {error}");
+                    self.errors.insert(profile_id.clone(), text.clone());
+                    self.notice(Level::Error, text);
+                    None
+                }
+                None => None,
+            };
             let rank = self.next_generation();
             if let Some(spec) = spec {
                 if self
@@ -1856,6 +1862,26 @@ mod tests {
             engine.notices.len() > before,
             "no notice after {:?}",
             engine.notices.back().map(|notice| &notice.text)
+        );
+    }
+
+    /// A reconnect whose profile no longer parses says why instead of "cancelled".
+    #[test]
+    fn a_reconnect_of_a_profile_that_no_longer_parses_says_why() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut engine, _rx) = test_engine(dir.path(), vec![ovpn(dir.path(), "a", 5)]);
+        up(&mut engine, "a", 1);
+        let id = ProfileId::new("a");
+        engine.entries.get_mut(&id).unwrap().spec = Err("unknown directive".into());
+
+        engine.command(1, Command::Reconnect(id.clone()));
+        engine.settle();
+
+        assert!(engine.state.get(&id).is_none());
+        assert!(
+            matches!(&engine.outcomes[&1], Outcome::Failed(text) if text.contains("unknown directive")),
+            "{:?}",
+            engine.outcomes[&1]
         );
     }
 
