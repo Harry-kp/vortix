@@ -475,7 +475,11 @@ fn render_switch_confirm(
 
 /// A panel drawn into a `width`×`height` test terminal, one text line per row.
 #[cfg(test)]
-fn render_to_string(width: u16, height: u16, draw: impl FnOnce(&mut Frame, Rect)) -> String {
+pub(super) fn render_to_string(
+    width: u16,
+    height: u16,
+    draw: impl FnOnce(&mut Frame, Rect),
+) -> String {
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height))
         .expect("terminal");
     terminal

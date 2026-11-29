@@ -2023,29 +2023,30 @@ pub mod toast {
     use ratatui::{
         layout::{Alignment, Constraint, Layout, Rect},
         style::{Modifier, Style},
-        text::Span,
+        text::{Line, Span},
         widgets::{Block, Borders, Paragraph},
         Frame,
     };
-    use unicode_width::UnicodeWidthStr;
 
-    fn toast_geometry(area: Rect, message: &str) -> Option<(Rect, u16)> {
+    /// Where the toast goes and its message wrapped to fit, every line counted.
+    fn toast_geometry(area: Rect, message: &str) -> Option<(Rect, Vec<String>)> {
         if area.width < 6 || area.height < 5 {
             return None;
         }
         let width = (area.width / 3)
             .clamp(28, 50)
             .min(area.width.saturating_sub(2));
-        let inner_width = usize::from(width.saturating_sub(4)).max(1);
-        let estimated_lines = message.lines().fold(0usize, |total, line| {
-            total.saturating_add(line.width().max(1).div_ceil(inner_width))
-        });
-        let estimated_lines = u16::try_from(estimated_lines).unwrap_or(u16::MAX).max(1);
-        let height = estimated_lines
+        let inner_width = usize::from(width.saturating_sub(4));
+        let mut lines: Vec<String> = message
+            .lines()
+            .flat_map(|line| crate::ui::helpers::wrap_to_width(line, inner_width))
+            .collect();
+        let height = u16::try_from(lines.len())
+            .unwrap_or(u16::MAX)
             .saturating_add(4)
             .max(5)
             .min(area.height.saturating_sub(2));
-        let text_lines = estimated_lines.min(height.saturating_sub(2));
+        lines.truncate(usize::from(height.saturating_sub(2)));
         Some((
             Rect {
                 x: area.width.saturating_sub(width + 1),
@@ -2053,7 +2054,7 @@ pub mod toast {
                 width,
                 height,
             },
-            text_lines,
+            lines,
         ))
     }
 
@@ -2061,7 +2062,7 @@ pub mod toast {
     pub fn render(frame: &mut Frame, app: &App) {
         if let Some(ref toast) = app.toast {
             let area = frame.area();
-            let Some((toast_area, text_lines)) = toast_geometry(area, &toast.message) else {
+            let Some((toast_area, lines)) = toast_geometry(area, &toast.message) else {
                 return;
             };
 
@@ -2099,13 +2100,12 @@ pub mod toast {
 
             let vertical_chunks = Layout::vertical([
                 Constraint::Fill(1),
-                Constraint::Length(text_lines),
+                Constraint::Length(u16::try_from(lines.len()).unwrap_or(u16::MAX)),
                 Constraint::Fill(1),
             ])
             .split(inner_area);
 
-            let paragraph = Paragraph::new(toast.message.clone())
-                .wrap(ratatui::widgets::Wrap { trim: true })
+            let paragraph = Paragraph::new(lines.into_iter().map(Line::from).collect::<Vec<_>>())
                 .alignment(Alignment::Center);
 
             frame.render_widget(paragraph, vertical_chunks[1]);
@@ -2119,10 +2119,31 @@ pub mod toast {
         #[test]
         fn long_toast_never_exceeds_the_terminal() {
             let area = Rect::new(0, 0, 80, 12);
-            let (toast, text_lines) = toast_geometry(area, &"DNS failure ".repeat(80)).unwrap();
+            let (toast, lines) = toast_geometry(area, &"DNS failure ".repeat(80)).unwrap();
             assert!(toast.right() <= area.right());
             assert!(toast.bottom() <= area.bottom());
-            assert!(text_lines <= toast.height.saturating_sub(2));
+            assert!(lines.len() <= usize::from(toast.height.saturating_sub(2)));
+        }
+
+        /// Words that do not pack fill more lines than the characters
+        /// suggest; every one of them is still shown.
+        #[test]
+        fn a_toast_shows_every_word() {
+            let mut app = App::new_test();
+            let words = [
+                "alphabetically",
+                "brightnesses01",
+                "considerations",
+                "deliberateness",
+                "establishments",
+                "fundamentalism",
+            ];
+            app.show_toast(words.join(" "), crate::app::state::ToastType::Error);
+            let screen =
+                crate::ui::dashboard::render_to_string(80, 24, |frame, _| render(frame, &app));
+            for word in words {
+                assert!(screen.contains(word), "{word}: {screen}");
+            }
         }
 
         #[test]
