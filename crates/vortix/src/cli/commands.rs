@@ -710,9 +710,8 @@ struct InfoData {
     openvpn_count: u32,
     mesh_count: u32,
     is_root: bool,
-    /// Path of the current session's JSONL journal file, or `None`
-    /// when disk persistence is disabled (`[journal] disk = false` in
-    /// settings.toml) or the journal isn't installed in this process.
+    /// The newest session journal on disk, or `None` when there is none
+    /// or disk persistence is disabled (`[journal] disk = false`).
     #[serde(skip_serializing_if = "Option::is_none")]
     journal_session: Option<String>,
 }
@@ -729,11 +728,13 @@ fn handle_info(config_dir: &Path, source: &str, mode: OutputMode) {
         "defaults"
     };
 
-    // Session-journal path. Folded into `vortix info` as part
-    // of the v0.3.0 CLI surface cleanup — `vortix journal path` was
-    // dropped in favour of surfacing the path here.
-    let journal_session = crate::journal::global_journal()
-        .and_then(|j| j.session_path.as_ref().map(|p| p.display().to_string()));
+    // This run writes no journal of its own; the newest one is what a user looks for.
+    let journal_on_disk =
+        crate::journal::global_journal().is_some_and(|j| j.session_path.is_some());
+    let journal_session = journal_on_disk
+        .then(|| super::report::latest_journal_path(&config_dir.join("sessions")))
+        .flatten()
+        .map(|path| path.display().to_string());
 
     let data = InfoData {
         version: env!("CARGO_PKG_VERSION").to_string(),
@@ -766,6 +767,7 @@ fn handle_info(config_dir: &Path, source: &str, mode: OutputMode) {
             );
             match &journal_session {
                 Some(path) => println!("  Journal:     {path}"),
+                None if journal_on_disk => println!("  Journal:     (none yet)"),
                 None => println!("  Journal:     (disk persistence disabled)"),
             }
         }

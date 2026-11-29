@@ -91,3 +91,20 @@ fn status_watch_into_a_pipe_prints_a_line_per_update() {
     assert!(!out.contains('\r'), "{out:?}");
     assert!(out.lines().count() >= 2, "{out:?}");
 }
+
+#[test]
+fn info_names_a_journal_that_exists() {
+    let dir = tempfile::tempdir().unwrap();
+    let info = |dir: &std::path::Path| -> serde_json::Value {
+        serde_json::from_slice(&vortix(dir, &["--json", "info"]).stdout).unwrap()
+    };
+    assert!(info(dir.path())["data"].get("journal_session").is_none());
+    let sessions = dir.path().join("sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let journal = sessions.join("2026-01-01T000000Z-1.jsonl");
+    std::fs::write(&journal, "").unwrap();
+    let named = info(dir.path())["data"]["journal_session"]
+        .as_str()
+        .map(|path| std::fs::canonicalize(path).unwrap());
+    assert_eq!(named, Some(std::fs::canonicalize(journal).unwrap()));
+}

@@ -523,13 +523,17 @@ fn format_issue_body(info: &ReportInfo, description: &str) -> String {
 }
 
 /// The most recently written session journal in `dir`.
-fn latest_journal(dir: &Path) -> Option<(String, Vec<crate::journal::JournalEvent>)> {
-    let path = std::fs::read_dir(dir)
+pub(super) fn latest_journal_path(dir: &Path) -> Option<std::path::PathBuf> {
+    std::fs::read_dir(dir)
         .ok()?
         .flatten()
         .map(|entry| entry.path())
         .filter(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
-        .max_by_key(|path| path.metadata().and_then(|meta| meta.modified()).ok())?;
+        .max_by_key(|path| path.metadata().and_then(|meta| meta.modified()).ok())
+}
+
+fn latest_journal(dir: &Path) -> Option<(String, Vec<crate::journal::JournalEvent>)> {
+    let path = latest_journal_path(dir)?;
     let events = std::fs::read_to_string(&path)
         .unwrap_or_default()
         .lines()
