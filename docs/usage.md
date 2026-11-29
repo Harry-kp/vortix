@@ -10,7 +10,8 @@ Every command takes `-j`/`--json` (see [JSON and exit codes](#json-and-exit-code
 ## Root and the one-instance rule
 
 Tunnel, route, DNS and firewall changes need root, so the dashboard and every command that
-changes them need `sudo`; `import`, `rename` and `delete` only change your profiles and do not. `list`, `show`, `status`, `info`, and `killswitch` and `autoconnect` without an argument,
+changes them need `sudo`; `import`, `rename` and `delete` only change your profiles and do not, except deleting a NetBird
+network once `/var/lib/vortix` exists, which also removes its device identity. `list`, `show`, `status`, `info`, and `killswitch` and `autoconnect` without an argument,
 work unprivileged; `status` without root says the state is unknown when it cannot see
 WireGuard, rather than reporting Disconnected.
 
@@ -184,7 +185,7 @@ into `NetBird.app`). The app's own files are never changed.
 
 After that, `up`, `down`, `status`, the dashboard keys and hooks (`VORTIX_PROTOCOL=netbird`)
 work as for any profile. Vortix runs NetBird's own client with this network's identity in
-`/var/lib/vortix/netbird/`, separate from the app's, and deleting the profile removes it.
+`/var/lib/vortix/netbird/`, separate from the app's, and deleting the profile (with `sudo`) removes it.
 NetBird is a private network: with it alone the header reads `● MESH <name> 3/7` (peers up
 or idle, of all), and your public address stays your own. When the network uses an exit node (a peer that
 carries all internet traffic, chosen in NetBird's dashboard), Vortix shows NetBird as carrying

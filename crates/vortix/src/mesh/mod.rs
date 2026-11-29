@@ -785,6 +785,18 @@ pub fn forget(driver: MeshDriver, profile_id: &ProfileId) -> std::io::Result<()>
     }
 }
 
+/// Whether this process can remove a profile's identity: as root, or when
+/// there is none.
+#[must_use]
+pub fn can_forget(driver: MeshDriver, profile_id: &ProfileId) -> bool {
+    crate::platform::is_root() || absent(&driver.state_dir(profile_id))
+}
+
+/// Known not to exist; a directory this user cannot read may hide it.
+fn absent(path: &Path) -> bool {
+    matches!(std::fs::symlink_metadata(path), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+}
+
 /// The custodian's receipt for a daemon Vortix started earlier, if it is still
 /// running.
 #[must_use]
@@ -1042,6 +1054,19 @@ fn write_key_file(state_dir: &Path, key: &str) -> Result<PathBuf, TunnelError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_identity_behind_an_unreadable_directory_is_not_assumed_gone() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        assert!(absent(&dir.path().join("none")));
+        let locked = dir.path().join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let hidden = absent(&locked.join("identity"));
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(crate::platform::is_root() || !hidden);
+    }
 
     #[test]
     fn a_server_overridden_on_this_computer_is_named() {

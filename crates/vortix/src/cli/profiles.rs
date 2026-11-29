@@ -698,6 +698,22 @@ pub(super) fn handle_delete(
     let profile_id = profiles[idx].id.clone();
 
     require_profile_inactive(&profiles, profile_name, profile_name, "delete", mode);
+    if let crate::profile::ProtocolKind::Mesh(driver) = profiles[idx].protocol {
+        if !crate::mesh::can_forget(driver, &profile_id) {
+            print_error_and_exit(
+                mode,
+                "delete",
+                CliError {
+                    code: "permission_denied",
+                    message: format!(
+                        "Deleting '{profile_name}' also removes its {driver} device identity, which only root can"
+                    ),
+                    hint: Some(format!("Re-run with: {}", crate::cli::output::rerun_with_sudo())),
+                },
+                ExitCode::PermissionDenied,
+            );
+        }
+    }
 
     if !yes && !matches!(mode, OutputMode::Json | OutputMode::Quiet) {
         use std::io::Write;
