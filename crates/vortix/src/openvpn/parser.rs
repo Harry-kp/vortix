@@ -207,11 +207,13 @@ pub fn parse_ovpn_conf(text: &str) -> Result<OvpnParsedProfile, ParseError> {
                 profile.interactive_auth = tokens.next().is_none();
             }
             "remote" => {
-                if let Some(spec) = parse_remote(&mut tokens) {
-                    profile.remotes.push(spec);
-                } else {
-                    warn!(line = %line, "ovpn: malformed remote directive — skipping");
-                }
+                let Some(spec) = parse_remote(&mut tokens) else {
+                    return Err(ParseError::MalformedField {
+                        field: "remote",
+                        detail: format!("`{line}` needs a host and a port from 1 to 65535"),
+                    });
+                };
+                profile.remotes.push(spec);
             }
             "remote-random" => {
                 profile.remote_random = true;
@@ -870,6 +872,14 @@ mod tests {
         assert_eq!(p.remotes.len(), 1);
         assert_eq!(p.remotes[0].port, 1194);
         assert!(p.remotes[0].proto.is_none());
+    }
+
+    #[test]
+    fn a_remote_with_a_bad_port_is_named() {
+        let error = parse_ovpn_conf("client\nremote 192.0.2.1 70000\n")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("remote 192.0.2.1 70000"), "{error}");
     }
 
     #[test]
