@@ -703,6 +703,25 @@ mod overlay_tests {
         assert!(screen.contains("·  OpenVPN"), "{screen}");
     }
 
+    /// Every dialog writes its keys as `[Key] Action`.
+    #[test]
+    fn dialog_key_hints_share_one_style() {
+        let mut app = App::new_test();
+        app.input_mode = InputMode::Rename {
+            profile_id: crate::profile::ProfileId::new("p"),
+            new_name: "work".into(),
+            cursor: 4,
+        };
+        let screen = render(&mut app);
+        assert!(screen.contains("[Enter] Rename  [Esc] Cancel"), "{screen}");
+        app.input_mode = InputMode::Normal;
+        app.show_toast("Saved".into(), crate::app::state::ToastType::Info);
+        let screen = crate::ui::dashboard::render_to_string(80, 24, |frame, _| {
+            crate::ui::overlays::toast::render(frame, &app);
+        });
+        assert!(screen.contains("[Esc] Dismiss"), "{screen}");
+    }
+
     fn switch(current: &str, to: &str, shared: Vec<crate::cidr::Cidr>) -> InputMode {
         InputMode::ConfirmSwitch {
             current_id: crate::profile::ProfileId::new(current),

@@ -1886,10 +1886,7 @@ pub mod rename {
                     .fg(theme::current().accent_primary)
                     .add_modifier(Modifier::BOLD),
             ))
-            .title_bottom(Span::styled(
-                " Enter confirm │ Esc cancel ",
-                Style::default().fg(theme::current().key_hint_desc),
-            ));
+            .title_bottom(Line::from(" [Enter] Rename  [Esc] Cancel ").centered());
 
         let inner = block.inner(overlay);
         frame.render_widget(block, overlay);
@@ -2090,10 +2087,7 @@ pub mod toast {
                         .bg(bg_color)
                         .add_modifier(Modifier::BOLD),
                 ))
-                .title_bottom(Span::styled(
-                    " Esc dismiss ",
-                    Style::default().fg(t.key_hint_desc),
-                ));
+                .title_bottom(Line::from(" [Esc] Dismiss ").centered());
 
             let inner_area = block.inner(toast_area);
             frame.render_widget(block, toast_area);
