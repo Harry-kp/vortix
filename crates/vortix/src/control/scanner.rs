@@ -124,6 +124,7 @@ pub fn scan_active_profiles(profiles: &[VpnProfile]) -> (Vec<ActiveSession>, boo
     } else {
         (Vec::new(), true)
     };
+    let tun_devices = std::cell::OnceCell::new();
     for profile in profiles {
         let session_info = match profile.protocol {
             ProtocolKind::WireGuard => check_wireguard_by_name(&profile.name, &wireguard_statuses),
@@ -147,6 +148,7 @@ pub fn scan_active_profiles(profiles: &[VpnProfile]) -> (Vec<ActiveSession>, boo
                             &profile.config_path,
                             profile.id.as_str(),
                             &profile.name,
+                            tun_devices.get_or_init(crate::platform::tun_addresses),
                         )
                     })
             }
@@ -404,6 +406,7 @@ fn check_openvpn_process(
     config_path: &Path,
     profile_id: &str,
     display_name: &str,
+    tun_devices: &[(String, String, String)],
 ) -> Option<ActiveSession> {
     let pid = process.pid;
     let mut session = ActiveSession {
@@ -468,20 +471,11 @@ fn check_openvpn_process(
             iface_authoritative = true;
         }
     }
-    // The device list covers every tun on the host, not this process's: it
-    // fills in the known device's address, and otherwise is only a guess.
-    let candidates = crate::platform::tun_addresses()
-        .into_iter()
-        .filter(|(iface, _, _)| !crate::wireguard::WgTunnel::interface_exists(iface))
-        .collect::<Vec<_>>();
-    let chosen = if detected_iface.is_empty() {
-        candidates.first()
-    } else {
-        candidates
-            .iter()
-            .find(|(iface, _, _)| *iface == detected_iface)
-    };
-    if let Some((iface, mtu, internal_ip)) = chosen {
+    if let Some((iface, mtu, internal_ip)) = tun_device(
+        tun_devices,
+        &detected_iface,
+        crate::wireguard::WgTunnel::interface_exists,
+    ) {
         detected_iface.clone_from(iface);
         session.details.interface.clone_from(iface);
         session.details.mtu.clone_from(mtu);
@@ -536,6 +530,21 @@ fn check_openvpn_process(
     }
 
     Some(session)
+}
+
+/// The device list covers every tun on the host, not this process's: it
+/// fills in the known device's address, and otherwise is only a guess that
+/// must skip `WireGuard` tunnels (one `wg` call each, so only while guessing).
+fn tun_device<'a>(
+    devices: &'a [(String, String, String)],
+    detected: &str,
+    mut is_wireguard: impl FnMut(&str) -> bool,
+) -> Option<&'a (String, String, String)> {
+    if detected.is_empty() {
+        devices.iter().find(|(iface, _, _)| !is_wireguard(iface))
+    } else {
+        devices.iter().find(|(iface, _, _)| iface == detected)
+    }
 }
 
 /// Parse ps etime format: [[dd-]hh:]mm:ss or just ss for very short uptimes
@@ -599,6 +608,25 @@ fn parse_ps_etime(etime: &str) -> Option<std::time::Duration> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every scan of every up `OpenVPN` tunnel used to ask `wg` about each
+    /// tun device on the host; a known device needs no `wg` call at all.
+    #[test]
+    fn a_known_openvpn_device_asks_wireguard_nothing() {
+        let device = |name: &str| (name.to_string(), "1500".to_string(), "10.8.0.2".to_string());
+        let devices = [device("utun4"), device("utun5"), device("utun6")];
+        let mut asked = Vec::new();
+        let mut is_wireguard = |iface: &str| {
+            asked.push(iface.to_string());
+            iface == "utun4"
+        };
+
+        let known = tun_device(&devices, "utun6", &mut is_wireguard);
+        assert_eq!(known.map(|found| found.0.as_str()), Some("utun6"));
+        let guessed = tun_device(&devices, "", &mut is_wireguard);
+        assert_eq!(guessed.map(|found| found.0.as_str()), Some("utun5"));
+        assert_eq!(asked, ["utun4", "utun5"]);
+    }
 
     /// Without root a running mesh network cannot be seen, so a scan that
     /// includes one is incomplete: unknown, never "disconnected".
