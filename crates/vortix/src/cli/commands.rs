@@ -419,7 +419,8 @@ struct AutoconnectData {
 fn handle_autoconnect(target: Option<&str>, config_dir: &Path, mode: OutputMode) -> i32 {
     use crate::platform::autoconnect;
     if let Some(target) = target {
-        if target != "off"
+        let off = target.eq_ignore_ascii_case("off");
+        if !off
             && !crate::config::profiles::load_profiles()
                 .iter()
                 .any(|profile| profile.name == target)
@@ -439,7 +440,7 @@ fn handle_autoconnect(target: Option<&str>, config_dir: &Path, mode: OutputMode)
                 ExitCode::PermissionDenied,
             );
         }
-        let result = if target == "off" {
+        let result = if off {
             autoconnect::remove()
         } else {
             let env: Vec<(String, String)> = ["PATH", "SUDO_USER", "SUDO_UID", "SUDO_GID"]

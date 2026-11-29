@@ -123,3 +123,12 @@ fn renaming_a_profile_to_its_own_name_succeeds() {
     let listed = vortix(dir.path(), &["list", "--names-only"]);
     assert_eq!(String::from_utf8_lossy(&listed.stdout), "work\n");
 }
+
+#[test]
+fn autoconnect_off_ignores_case() {
+    let dir = tempfile::tempdir().unwrap();
+    let code = |off| vortix(dir.path(), &["autoconnect", off]).status.code();
+    assert_ne!(code("off"), Some(3));
+    assert_eq!(code("OFF"), code("off"));
+    assert_eq!(code("Off"), code("off"));
+}
