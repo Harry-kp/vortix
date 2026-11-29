@@ -399,9 +399,7 @@ fn render_primary_line(
         Phase::Starting | Phase::Stopping | Phase::Waiting { .. } => {
             let profile_name = app.profile_display_name(&primary_snap.profile_id);
             let elapsed = primary_snap.since.elapsed().map_or(0, |d| d.as_secs());
-            let spinner_frames = ['◐', '◓', '◑', '◒'];
-            #[allow(clippy::cast_possible_truncation)]
-            let spinner = spinner_frames[(elapsed as usize) % spinner_frames.len()];
+            let (sigil, _) = strip_badge(primary_snap);
             let action = match primary_snap.phase {
                 Phase::Stopping => "DISCONNECTING",
                 Phase::Waiting { .. } => "RECONNECTING",
@@ -422,7 +420,7 @@ fn render_primary_line(
             let muted = Style::default().fg(theme::current().text_secondary);
             let spans = vec![
                 Span::styled(
-                    format!("{spinner} {action}"),
+                    format!("{sigil} {action}"),
                     Style::default()
                         .fg(theme::current().warning)
                         .add_modifier(Modifier::BOLD),
@@ -923,6 +921,25 @@ mod tests {
         let out = render_to_string(&app, 80, 1);
         assert!(out.contains(" 03:00:0"), "{out}");
         assert!(!out.contains("s │"), "{out}");
+    }
+
+    /// A tunnel between states shows the sidebar's sigil for that state, not
+    /// a spinner frame that the Sigils help reads as another state.
+    #[test]
+    fn a_transition_shows_its_sidebar_sigil() {
+        for (phase, expected) in [
+            (Phase::Waiting { retry_at: None }, "↻ RECONNECTING"),
+            (Phase::Stopping, "◑ DISCONNECTING"),
+            (Phase::Starting, "◐ CONNECTING"),
+        ] {
+            let mut app = App::new_test();
+            let mut view = up_view("work");
+            view.phase = phase;
+            view.since = std::time::SystemTime::now() - std::time::Duration::from_secs(2);
+            app.set_tunnels_for_test(vec![view], Some(ProfileId::new("work")));
+            let out = render_to_string(&app, 80, 1);
+            assert!(out.starts_with(expected), "{out}");
+        }
     }
 
     #[test]
