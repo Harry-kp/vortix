@@ -299,8 +299,9 @@ fn connected_line(
                 .fg(theme::current().success)
                 .add_modifier(Modifier::BOLD),
         ),
+        Span::styled(" (", Style::default().fg(theme::current().text_secondary)),
         Span::styled(
-            format!(" ({profile_name}"),
+            profile_name,
             Style::default().fg(theme::current().text_secondary),
         ),
         Span::styled(
@@ -354,9 +355,35 @@ fn connected_line(
             ),
         ]);
     }
-    header_spans.extend_from_slice(&[helpers::divider(), ks_indicator]);
+    with_kill_switch(header_spans, 7, ks_indicator, area_width)
+}
 
-    Line::from(header_spans)
+/// `spans` then the kill-switch indicator, which must never be cut: spans
+/// after the first `keep` are dropped from the end, then the name (always
+/// `spans[2]`) is shortened, until the line fits `width`.
+fn with_kill_switch(
+    mut spans: Vec<Span<'static>>,
+    keep: usize,
+    ks_indicator: Span<'static>,
+    width: u16,
+) -> Line<'static> {
+    let budget =
+        usize::from(width).saturating_sub(helpers::divider().width() + ks_indicator.width());
+    let used = |spans: &[Span]| spans.iter().map(Span::width).sum::<usize>();
+    while used(&spans) > budget && spans.len() > keep {
+        spans.pop();
+    }
+    while spans.len() > keep && matches!(&*spans[spans.len() - 1].content, " │ " | " @ ") {
+        spans.pop();
+    }
+    let over = used(&spans).saturating_sub(budget);
+    if over > 0 {
+        let name = spans[2].content.to_string();
+        spans[2].content =
+            crate::ui::helpers::truncate_to_width(&name, name.width().saturating_sub(over)).into();
+    }
+    spans.extend([helpers::divider(), ks_indicator]);
+    Line::from(spans)
 }
 
 fn render_primary_line(
@@ -389,24 +416,23 @@ fn render_primary_line(
                 }
                 _ => "CONNECTING",
             };
-            Line::from(vec![
+            let muted = Style::default().fg(theme::current().text_secondary);
+            let spans = vec![
                 Span::styled(
                     format!("{spinner} {action}"),
                     Style::default()
                         .fg(theme::current().warning)
                         .add_modifier(Modifier::BOLD),
                 ),
-                Span::styled(
-                    format!(" ({profile_name})"),
-                    Style::default().fg(theme::current().text_secondary),
-                ),
+                Span::styled(" (", muted),
+                Span::styled(profile_name, muted),
+                Span::styled(")", muted),
                 Span::styled(
                     format!(" {elapsed}s"),
                     Style::default().fg(theme::current().accent_secondary),
                 ),
-                helpers::divider(),
-                ks_indicator,
-            ])
+            ];
+            with_kill_switch(spans, 4, ks_indicator, area_width)
         }
         Phase::AwaitingCredentials => Line::from(vec![
             Span::styled(
@@ -851,6 +877,32 @@ mod tests {
         let out = render_to_string(&app, 80, 1);
         assert!(out.contains("CONNECTED"), "{out}");
         assert!(out.contains("KS:Off"), "{out}");
+    }
+
+    /// The kill switch stays whole at the smallest supported width, after a
+    /// day of uptime, and while a long-named tunnel connects.
+    #[test]
+    fn the_kill_switch_is_never_cut_from_the_header() {
+        let mut app = App::new_test();
+        app.runtime.public_ip = "203.113.255.254".into();
+        let snapshot = std::sync::Arc::make_mut(&mut app.control_snapshot);
+        snapshot.kill_switch = crate::control::killswitch::KillSwitchMode::AlwaysOn;
+        snapshot.kill_switch_state = crate::control::killswitch::KillSwitchState::Blocking;
+        let mut view = up_view("work-vpn-01");
+        view.since = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 86_400);
+        app.set_tunnels_for_test(vec![view], Some(ProfileId::new("work-vpn-01")));
+        for width in [60, 70, 80, 84, 100] {
+            let out = render_to_string(&app, width, 1);
+            assert!(out.contains("KS:VPN-only"), "{width}: {out}");
+            assert!(out.contains("203.113.255.254"), "{width}: {out}");
+        }
+
+        let mut view = up_view("us-east-corporate-gateway-with-a-very-long-profile-name");
+        view.phase = Phase::Starting;
+        app.set_tunnels_for_test(vec![view], None);
+        let out = render_to_string(&app, 80, 1);
+        assert!(out.contains("KS:VPN-only"), "{out}");
+        assert!(out.contains("us-east"), "{out}");
     }
 
     #[test]
