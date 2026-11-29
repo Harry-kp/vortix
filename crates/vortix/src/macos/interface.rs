@@ -32,18 +32,7 @@ impl MacInterface {
     pub fn get_wireguard_pid(interface: &str) -> Option<u32> {
         let sock_path =
             PathBuf::from(crate::constants::WIREGUARD_RUN_DIR).join(format!("{interface}.sock"));
-
-        // primary path is libproc — walk every PID's socket
-        // FDs and match the bound unix-socket path against `sock_path`.
-        // Replaces the prior `lsof -t <sock_path>` shell-out.
-        if let Some(pid) = find_pid_holding_unix_socket(&sock_path) {
-            return Some(pid);
-        }
-
-        // fallback search via libc::proc_listpids + proc_pidpath
-        // (was `ps -ax -o pid,command`). Walks the live PID list and
-        // filters by binary path containing "wireguard" + interface name.
-        find_pid_with_cmdline_substring("wireguard", Some(interface))
+        wireguard_pid(interface, &sock_path)
     }
 
     #[must_use]
@@ -150,6 +139,39 @@ fn matching_pids(needles: &[&str], limit: Option<usize>) -> Vec<u32> {
         }
     }
     matches
+}
+
+/// The last pid found per interface, so a scan checks one process instead of walking them all.
+static WIREGUARD_PIDS: std::sync::Mutex<std::collections::BTreeMap<String, u32>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// The process holding the interface's control socket, else one whose path
+/// names `wireguard` and the interface.
+fn wireguard_pid(interface: &str, sock_path: &Path) -> Option<u32> {
+    let mut pids = WIREGUARD_PIDS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let owns = |pid: u32| {
+        let Ok(pid) = libc::pid_t::try_from(pid) else {
+            return false;
+        };
+        libproc::list_socket_fds(pid).into_iter().any(|fd| {
+            matches!(libproc::socket_view(pid, fd), Some(SocketView::Unix { path }) if path == sock_path)
+        }) || libproc::pid_path(pid).is_some_and(|path| {
+            let path = path.to_lowercase();
+            path.contains("wireguard") && path.contains(&interface.to_lowercase())
+        })
+    };
+    if let Some(&pid) = pids.get(interface).filter(|&&pid| owns(pid)) {
+        return Some(pid);
+    }
+    let found = find_pid_holding_unix_socket(sock_path)
+        .or_else(|| find_pid_with_cmdline_substring("wireguard", Some(interface)));
+    match found {
+        Some(pid) => pids.insert(interface.to_owned(), pid),
+        None => pids.remove(interface),
+    };
+    found
 }
 
 /// find the PID with `sock_path` open as a unix domain
@@ -420,5 +442,26 @@ utun5: flags=8051<UP,POINTOPOINT> mtu 1400
                 ("utun5".into(), "1400".into(), "10.80.0.3".into()),
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The cached pid is kept while it still holds the socket, and dropped once it does not.
+    #[test]
+    fn a_cached_wireguard_pid_is_checked_again_each_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("utun-test.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        let me = std::process::id();
+        assert_eq!(wireguard_pid("utun-test", &sock), Some(me));
+        assert_eq!(WIREGUARD_PIDS.lock().unwrap().get("utun-test"), Some(&me));
+        assert_eq!(wireguard_pid("utun-test", &sock), Some(me));
+        drop(listener);
+        std::fs::remove_file(&sock).unwrap();
+        assert_eq!(wireguard_pid("utun-test", &sock), None);
+        assert!(!WIREGUARD_PIDS.lock().unwrap().contains_key("utun-test"));
     }
 }
