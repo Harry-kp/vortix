@@ -187,8 +187,10 @@ pub fn parse_ovpn_conf(text: &str) -> Result<OvpnParsedProfile, ParseError> {
                 | "writepid"
                 | "replay-persist"
                 | "ifconfig-pool-persist"
+                | "genkey"
+                | "tls-export-cert"
         ) {
-            let target = arguments.first().map_or("", String::as_str);
+            let target = arguments.join(" ");
             return Err(ParseError::Unsupported(format!(
                 "This profile tells OpenVPN to write a file: `{directive} {target}`. Vortix runs OpenVPN as root, so that line could overwrite any file on this computer. Vortix keeps OpenVPN's log itself: delete that line from the file, then import it again."
             )));
@@ -1084,6 +1086,8 @@ mod tests {
             "log-append /var/log/x",
             "writepid run.pid",
             "setenv opt status /etc/shadow",
+            "genkey secret /etc/sudoers.d/x",
+            "tls-export-cert /etc",
         ] {
             let text = format!("client\ndev tun\nremote 192.0.2.1 1194\n{line}\n");
             let Err(ParseError::Unsupported(message)) = parse_ovpn_conf(&text) else {

@@ -71,9 +71,10 @@ letters, numbers, `_`, `.` or `-`. Rename the file (`work.conf`) and import it a
 [hooks](configuration.md#hooks).
 
 **"This profile tells OpenVPN to write a file".** The `.ovpn` has a `status`, `log`,
-`log-append`, `writepid`, `replay-persist` or `ifconfig-pool-persist` line. OpenVPN runs as root,
-so that line could overwrite any file, such as `/etc/passwd`. Vortix keeps OpenVPN's log itself
-(`f` in the Logs panel): delete the line the message quotes and import the file again.
+`log-append`, `writepid`, `replay-persist`, `ifconfig-pool-persist`, `genkey` or
+`tls-export-cert` line. OpenVPN runs as root, so that line could overwrite any file, such as
+`/etc/passwd`. Vortix keeps OpenVPN's log itself (`f` in the Logs panel): delete the line the
+message quotes and import the file again.
 
 **"This profile opens an OpenVPN control interface".** The `.ovpn` has a `management` line.
 OpenVPN removes whatever is at that socket's path as root, and the interface steers the tunnel;
