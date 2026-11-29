@@ -907,11 +907,21 @@ fn read_resolvconf_record<R: DnsCommandRunner>(
         .timeout(RESOLVECTL_CALL_TIMEOUT),
     )?;
     if output.success {
-        return Ok((!output.stdout.is_empty()).then_some(output.stdout));
+        // openresolv lists a record under a `# resolv.conf from <key>` header.
+        let header = format!("# resolv.conf from vortix.{interface}\n");
+        let body = output
+            .stdout
+            .strip_prefix(header.as_bytes())
+            .unwrap_or(&output.stdout);
+        return Ok((!normalized_record(body).is_empty()).then(|| body.to_vec()));
     }
     let error = String::from_utf8_lossy(&output.stderr).into_owned();
     let lower = error.to_ascii_lowercase();
-    if lower.is_empty() || lower.contains("not found") || lower.contains("no such") {
+    if lower.is_empty()
+        || lower.contains("not found")
+        || lower.contains("no such")
+        || lower.contains("no resolv.conf for")
+    {
         Ok(None)
     } else {
         Err(error)
@@ -1362,9 +1372,22 @@ mod tests {
                     }
                     Ok(Self::output(Vec::new()))
                 }
-                ("resolvconf", [flag, record]) if flag == "-l" => Ok(Self::output(
-                    self.resolvconf.get(record).cloned().unwrap_or_default(),
-                )),
+                // What openresolv prints: a header per record, and exit 2 for none.
+                ("resolvconf", [flag, record]) if flag == "-l" => {
+                    Ok(match self.resolvconf.get(record) {
+                        Some(body) => {
+                            let mut listed = format!("# resolv.conf from {record}\n").into_bytes();
+                            listed.extend(body);
+                            listed.push(b'\n');
+                            Self::output(listed)
+                        }
+                        None => DnsCommandOutput {
+                            success: false,
+                            stdout: Vec::new(),
+                            stderr: format!("No resolv.conf for key {record}\n").into_bytes(),
+                        },
+                    })
+                }
                 ("resolvconf", [flag, record, ..]) if flag == "-a" => {
                     self.resolvconf
                         .insert(record.clone(), spec.stdin_bytes.unwrap_or_default());
@@ -1872,6 +1895,36 @@ mod tests {
         assert!(engine
             .verify_policy(LinuxDnsBackend::Resolvconf, &desired)
             .is_err());
+    }
+
+    /// openresolv answers `-l` for a missing key with exit 2 and lists a
+    /// present one under a header; the backend read both as failures.
+    #[test]
+    fn an_openresolv_record_is_applied_and_released() {
+        let mut engine = LinuxDnsPolicyEngine::new(FakeDnsCommandRunner::default());
+        let desired = policy(
+            1,
+            vec![assignment_for("wg0", "1.1.1.1", DnsScope::CatchAll)],
+        );
+        let applied = engine.apply(
+            LinuxDnsBackend::Resolvconf,
+            &desired,
+            None,
+            &DnsEffectiveState::default(),
+        );
+        assert_eq!(applied.status, DnsEffectiveStatus::Applied, "{applied:?}");
+        let released = engine.apply(
+            LinuxDnsBackend::Resolvconf,
+            &policy(2, Vec::new()),
+            Some(&desired),
+            &applied,
+        );
+        assert_eq!(
+            released.status,
+            DnsEffectiveStatus::Released,
+            "{released:?}"
+        );
+        assert!(engine.runner.resolvconf.is_empty());
     }
 
     // ── existing read-only resolver tests ────────────────────────────────
