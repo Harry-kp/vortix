@@ -998,7 +998,7 @@ pub mod help {
         (
             "Global",
             &[
-                ("1-9", "Quick connect to profile N"),
+                ("1-9", "Connect / disconnect profile N"),
                 ("d", "Disconnect focused tunnel / Cancel"),
                 ("D", "Sidebar: disconnect all (asks if 2+); else: primary"),
                 ("r", "Reconnect"),
@@ -1531,6 +1531,15 @@ pub mod help {
                 .find(|(key, _)| *key == "f")
                 .expect("f is in the help");
             assert_eq!(flip.1, "Flip: Details routes & peers, Security why");
+        }
+
+        /// A number key on a connected profile disconnects it, as on the
+        /// sidebar's `c`.
+        #[test]
+        fn number_keys_are_described_as_a_toggle() {
+            assert!(HELP_TEXT[0]
+                .1
+                .contains(&("1-9", "Connect / disconnect profile N")));
         }
 
         #[test]
