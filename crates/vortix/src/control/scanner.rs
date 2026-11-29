@@ -457,11 +457,9 @@ fn check_openvpn_process(
     if let Ok(config_dir) = crate::config::get_config_dir() {
         let run_dir = config_dir.join(crate::constants::OPENVPN_RUN_DIR);
         let log_path = crate::openvpn::runtime_log_path(&run_dir, profile_id, display_name);
-        if let Ok(log_text) = std::fs::read_to_string(&log_path) {
-            if let Some(iface) = crate::openvpn::tunnel::parse_kernel_interface(&log_text) {
-                detected_iface = iface;
-                iface_authoritative = true;
-            }
+        if let Some(iface) = crate::openvpn::tunnel::log_kernel_interface(&log_path) {
+            detected_iface = iface;
+            iface_authoritative = true;
         }
     }
 

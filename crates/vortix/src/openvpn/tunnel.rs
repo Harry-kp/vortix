@@ -595,6 +595,17 @@ pub(crate) fn parse_kernel_interface(log: &str) -> Option<String> {
     None
 }
 
+/// [`parse_kernel_interface`] of the log at `path`, read only up to the line
+/// that names the device: a long session at a high `--verb` writes megabytes,
+/// and the scanner asks every second.
+pub(crate) fn log_kernel_interface(path: &std::path::Path) -> Option<String> {
+    use std::io::BufRead as _;
+    std::io::BufReader::new(std::fs::File::open(path).ok()?)
+        .split(b'\n')
+        .map_while(Result::ok)
+        .find_map(|line| parse_kernel_interface(&String::from_utf8_lossy(&line)))
+}
+
 fn poll_log_until_ready(
     log_path: &std::path::Path,
     pid_path: &std::path::Path,
@@ -1276,6 +1287,18 @@ mod tests {
         let log = "Mon Jun 01 net_iface_up: set tun3 up\n\
                    Mon Jun 01 Initialization Sequence Completed\n";
         assert_eq!(parse_kernel_interface(log), Some("tun3".to_string()));
+    }
+
+    /// The device line is near the top; what follows (megabytes at a high
+    /// `--verb`, not always UTF-8) is never needed.
+    #[test]
+    fn log_kernel_interface_stops_at_the_device_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vpn.log");
+        let mut log = b"Opened utun device utun7\n".to_vec();
+        log.extend_from_slice(&[0xff, 0xfe, b'\n']);
+        std::fs::write(&path, log).unwrap();
+        assert_eq!(log_kernel_interface(&path), Some("utun7".to_string()));
     }
 
     #[test]
