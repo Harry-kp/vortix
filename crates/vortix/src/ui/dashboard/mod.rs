@@ -648,6 +648,28 @@ mod overlay_tests {
             .is_some_and(|toast| toast.message.contains("sign-in link")));
     }
 
+    /// Every action label shows whole, also when no key is three characters.
+    #[test]
+    fn the_action_menus_show_every_label_whole() {
+        let mut app = App::new_test();
+        app.handle_message(crate::message::Message::OpenBulkMenu);
+        let screen = render(&mut app);
+        assert!(screen.contains("Disconnect All"), "{screen}");
+        for panel in [
+            FocusedPanel::Logs,
+            FocusedPanel::ConnectionDetails,
+            FocusedPanel::Sidebar,
+        ] {
+            app.show_bulk_menu = false;
+            app.focused_panel = panel.clone();
+            app.handle_message(crate::message::Message::OpenActionMenu);
+            let screen = render(&mut app);
+            for item in crate::message::get_single_actions(&panel) {
+                assert!(screen.contains(item.label), "{}: {screen}", item.label);
+            }
+        }
+    }
+
     fn switch(current: &str, to: &str, shared: Vec<crate::cidr::Cidr>) -> InputMode {
         InputMode::ConfirmSwitch {
             current_id: crate::profile::ProfileId::new(current),

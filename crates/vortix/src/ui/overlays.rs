@@ -24,9 +24,9 @@ pub mod action_menu {
     ) {
         // Calculate menu dimensions based on content
         let max_label_len = items.iter().map(|i| i.label.len()).max().unwrap_or(20);
-        let max_key_len = items.iter().map(|i| i.key.len()).max().unwrap_or(1);
-        // key + padding + label, and items + borders; both capped well inside u16
-        let menu_width = u16::try_from((max_key_len + max_label_len + 8).min(60)).unwrap_or(60);
+        let max_key_len = items.iter().map(|i| i.key.len()).max().unwrap_or(1).max(3);
+        // borders, "▶ ", " key ", " ", label; both capped well inside u16
+        let menu_width = u16::try_from((max_key_len + max_label_len + 7).min(60)).unwrap_or(60);
         let menu_height = u16::try_from((items.len().max(1) + 2).min(18)).unwrap_or(18);
 
         let area = centered_rect_fixed(menu_width, menu_height, frame.area());
