@@ -1401,6 +1401,7 @@ impl Engine {
                     let mut spec = spec;
                     spec.routes.extend(live.pushed_routes());
                     spec.server_ips.extend(live.pushed_servers());
+                    spec.server_ips.extend(session.peer_servers());
                     if let Some(dns) = live.dns() {
                         spec.dns = dns;
                     }

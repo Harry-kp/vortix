@@ -30,6 +30,22 @@ pub struct ActiveSession {
     pub networks_unread: bool,
 }
 
+impl ActiveSession {
+    /// The servers its `WireGuard` peers actually talk to. A hostname in the
+    /// profile can resolve elsewhere in a later process.
+    pub fn peer_servers(&self) -> impl Iterator<Item = std::net::IpAddr> + '_ {
+        self.wireguard_peers.iter().filter_map(|peer| {
+            Some(
+                peer.endpoint
+                    .as_deref()?
+                    .parse::<std::net::SocketAddr>()
+                    .ok()?
+                    .ip(),
+            )
+        })
+    }
+}
+
 /// Combined result of a scanner sweep: active VPN sessions plus the
 /// kernel default-route interface (probed in the same background
 /// thread so the main thread doesn't pay the `route get default` cost).
@@ -606,6 +622,36 @@ fn parse_ps_etime(etime: &str) -> Option<std::time::Duration> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wireguard_session_names_the_servers_its_peers_use() {
+        let peer = |endpoint: Option<&str>| crate::tunnel::TunnelPeerStatus {
+            public_key: String::new(),
+            endpoint: endpoint.map(str::to_owned),
+            allowed_routes: Vec::new(),
+            latest_handshake: None,
+            evidence_observed_at: SystemTime::UNIX_EPOCH,
+            evidence_generation: 0,
+            persistent_keepalive: None,
+            bytes_rx: 0,
+            bytes_tx: 0,
+        };
+        let session = ActiveSession {
+            wireguard_peers: vec![
+                peer(Some("198.51.100.7:51820")),
+                peer(None),
+                peer(Some("[2001:db8::7]:51820")),
+            ],
+            ..ActiveSession::default()
+        };
+        assert_eq!(
+            session.peer_servers().collect::<Vec<_>>(),
+            [
+                std::net::IpAddr::from([198, 51, 100, 7]),
+                "2001:db8::7".parse().unwrap()
+            ]
+        );
+    }
 
     /// Every scan of every up `OpenVPN` tunnel used to ask `wg` about each
     /// tun device on the host; a known device needs no `wg` call at all.
