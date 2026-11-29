@@ -474,7 +474,7 @@ fn is_forbidden_privileged_directive(directive: &str) -> bool {
 /// as though `X` were the directive. Inspecting only the first whitespace
 /// token therefore leaves privileged aliases such as `"up"` and
 /// `setenv opt plugin` unchecked.
-pub(super) fn forbidden_effective_directive(line: &str) -> Option<String> {
+fn forbidden_effective_directive(line: &str) -> Option<String> {
     let tokens = effective_option_tokens(line, 3)?;
     let directive = tokens.first()?.trim_start_matches('-');
     is_forbidden_privileged_directive(directive).then(|| directive.to_ascii_lowercase())

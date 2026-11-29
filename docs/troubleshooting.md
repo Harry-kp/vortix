@@ -81,7 +81,8 @@ letters, numbers, `_`, `.` or `-`. Rename the file (`work.conf`) and import it a
 `log-append`, `writepid`, `replay-persist`, `ifconfig-pool-persist`, `genkey` or
 `tls-export-cert` line. OpenVPN runs as root, so that line could overwrite any file, such as
 `/etc/passwd`. Vortix keeps OpenVPN's log itself (`f` in the Logs panel): delete the line the
-message quotes and import the file again.
+message quotes and import the file again. A connect refuses it too, when the line was added to
+an imported profile; deleting the line is then enough.
 
 **"This profile opens an OpenVPN control interface".** The `.ovpn` has a `management` line.
 OpenVPN removes whatever is at that socket's path as root, and the interface steers the tunnel;

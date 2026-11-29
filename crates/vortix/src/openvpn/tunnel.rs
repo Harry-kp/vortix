@@ -21,9 +21,7 @@ use crate::tunnel::{TunnelError, TunnelExecutionContext, TunnelHandle, TunnelKin
 use tracing::{debug, info, warn};
 
 use crate::openvpn::management::ManagementAuthError;
-use crate::openvpn::parser::{
-    dns_setting, forbidden_effective_directive, option_words, parse_ovpn_conf, DnsSetting,
-};
+use crate::openvpn::parser::{dns_setting, option_words, parse_ovpn_conf, DnsSetting};
 use crate::openvpn::push::latest_completed_push_options;
 
 /// Quality of the DNS intent recovered from an `OpenVPN` session log.
@@ -57,18 +55,11 @@ const OVPN_MGMT_SOCKET_TIMEOUT_MS: u64 = 5000;
 const MAX_PORTABLE_UNIX_SOCKET_PATH_BYTES: usize = 103;
 const MANAGED_CONFIG_MARKER: &str = "# managed-by: vortix openvpn custodian";
 
-#[derive(Debug, thiserror::Error)]
-#[error(
-    "OpenVPN `{directive}` directives are not allowed in managed profiles: Vortix never runs profile commands as root; migrate lifecycle automation to a global hook using an absolute executable plus argv"
-)]
-struct ManagedConfigViolation {
-    directive: String,
-}
-
 fn sanitize_managed_config(text: &str) -> Result<String, TunnelError> {
+    // The import checks, again: the file may have been edited since.
+    parse_ovpn_conf(text).map_err(|error| TunnelError::Subprocess(error.to_string()))?;
     let mut output = String::with_capacity(text.len());
     for line in text.split_inclusive('\n') {
-        validate_managed_line(line).map_err(|error| TunnelError::Subprocess(error.to_string()))?;
         let words = option_words(line);
         let mut tokens = words.iter().map(String::as_str);
         let first = tokens.next().unwrap_or_default().trim_start_matches('-');
@@ -79,13 +70,6 @@ fn sanitize_managed_config(text: &str) -> Result<String, TunnelError> {
         }
     }
     Ok(output)
-}
-
-fn validate_managed_line(line: &str) -> Result<(), ManagedConfigViolation> {
-    if let Some(directive) = forbidden_effective_directive(line) {
-        return Err(ManagedConfigViolation { directive });
-    }
-    Ok(())
 }
 
 fn validate_managed_config(path: &Path) -> Result<String, TunnelError> {
@@ -1550,6 +1534,27 @@ mod tests {
 
         let safe = "client\nsetenv opt block-outside-dns\nmssfix 1300 mtu\n";
         assert_eq!(sanitize_managed_config(safe).unwrap(), safe);
+    }
+
+    /// The profile is read again at every connect and may have been edited
+    /// since import: a line that makes root `OpenVPN` write a file, or
+    /// redirects its log away from Vortix's, is refused then too.
+    #[test]
+    fn managed_config_rejects_file_writing_directives_edited_in_after_import() {
+        for directive in [
+            "status /etc/passwd",
+            "log-append /var/log/x",
+            "writepid /etc/shadow",
+            "management /etc/sudoers unix",
+            "setenv opt replay-persist /etc/hosts",
+        ] {
+            let error = sanitize_managed_config(&format!("client\n{directive}\nremote vpn 1194\n"))
+                .expect_err("root OpenVPN must not write a profile-chosen file");
+            assert!(
+                error.to_string().contains("delete that line"),
+                "{directive}: {error}"
+            );
+        }
     }
 
     #[test]
