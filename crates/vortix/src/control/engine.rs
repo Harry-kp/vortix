@@ -174,12 +174,13 @@ impl Engine {
         let entries = specs::load(&config.config_dir, profiles);
         let ownership =
             Arc::new(TunnelOwnershipStore::production(uid).map_err(|error| error.to_string())?);
-        let kill_switch = crate::control::killswitch::load_state_checked()
-            .map_err(|error| {
-                format!(
-                    "kill switch state is unreadable ({error}); run `sudo vortix release-killswitch`"
-                )
-            })?
+        let persisted = crate::control::killswitch::load_state_checked().map_err(|error| {
+            format!(
+                "kill switch state is unreadable ({error}); run `sudo vortix release-killswitch`"
+            )
+        })?;
+        let kill_switch = persisted
+            .as_ref()
             .map_or(KillSwitchMode::Off, |state| state.mode);
         let catalog = entries
             .values()
@@ -231,6 +232,9 @@ impl Engine {
             last_connected,
             last_generation: 0,
         };
+        engine.state.held_drop = persisted.is_some_and(|state| {
+            state.mode == KillSwitchMode::Auto && state.state == KillSwitchState::Blocking
+        });
         engine.adopt(&scan.sessions);
         engine.net = Net::new(
             engine.config.config_dir.clone(),
@@ -393,6 +397,7 @@ impl Engine {
                 }
             }
             Command::DisconnectAll => {
+                self.state.held_drop = false;
                 for target in self.after_stop.keys().cloned().collect::<Vec<_>>() {
                     self.cancel_pending_switch(&target);
                 }
@@ -417,6 +422,7 @@ impl Engine {
             }
             Command::SetKillSwitch(mode) => {
                 self.state.kill_switch = mode;
+                self.state.held_drop = false;
                 self.applied = None;
                 self.waits.insert(ticket, Wait::Net);
             }

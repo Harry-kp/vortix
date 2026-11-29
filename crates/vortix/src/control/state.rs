@@ -82,6 +82,9 @@ pub enum Refusal {
 pub struct State {
     tunnels: BTreeMap<ProfileId, Tunnel>,
     pub kill_switch: KillSwitchMode,
+    /// A block-on-drop block an earlier run left engaged: it holds until a
+    /// tunnel comes up or the user lets go.
+    pub held_drop: bool,
 }
 
 impl State {
@@ -90,6 +93,7 @@ impl State {
         Self {
             tunnels: BTreeMap::new(),
             kill_switch,
+            held_drop: false,
         }
     }
 
@@ -195,6 +199,7 @@ impl State {
         };
         tunnel.phase = Phase::Up;
         tunnel.interface = Some(interface);
+        self.held_drop = false;
         tunnel.spec.routes.extend(pushed_routes);
         tunnel.spec.server_ips.extend(pushed_servers);
         if let Some(dns) = dns {
@@ -394,9 +399,10 @@ impl State {
             .collect();
         let pending_group = pending.iter().find_map(|tunnel| tunnel.spec.group);
         let pending_mark = pending.iter().find_map(|tunnel| tunnel.spec.mark);
-        let dropped = self.tunnels.values().any(|tunnel| {
-            tunnel.recovering.is_some() && !tunnel.signing_in && tunnel.phase != Phase::Stopping
-        });
+        let dropped = self.held_drop
+            || self.tunnels.values().any(|tunnel| {
+                tunnel.recovering.is_some() && !tunnel.signing_in && tunnel.phase != Phase::Stopping
+            });
         let releasing = self
             .tunnels
             .values()
@@ -680,6 +686,27 @@ mod tests {
             "still blocking while the retry runs"
         );
         state.came_up(&id("01"), "utun7".into(), [], [], None);
+        assert!(!state.plan_input().dropped);
+    }
+
+    /// A drop the last run was blocking for still blocks after a restart, and
+    /// only until a tunnel is back.
+    #[test]
+    fn a_block_left_by_an_earlier_run_holds_until_a_tunnel_is_up() {
+        let mut state = State {
+            kill_switch: KillSwitchMode::Auto,
+            held_drop: true,
+            ..State::default()
+        };
+        assert!(state.plan_input().dropped);
+        state
+            .begin(spec("01", "0.0.0.0/0"), 1, None, false)
+            .unwrap();
+        assert!(
+            state.plan_input().dropped,
+            "still blocking while it connects"
+        );
+        state.came_up(&id("01"), "utun4".into(), [], [], None);
         assert!(!state.plan_input().dropped);
     }
 
