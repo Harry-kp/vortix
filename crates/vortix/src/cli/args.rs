@@ -65,7 +65,7 @@ ENVIRONMENT VARIABLES:
 EXIT CODES:
     0  Success
     1  General error
-    2  Permission denied (needs sudo)
+    2  Needs root (sudo), or a mistyped command line
     3  Not found (profile doesn't exist)
     4  State conflict (a conflicting tunnel, another Vortix running, a tunnel Vortix
        did not start, NetBird already in use, a taken name, a connected profile)

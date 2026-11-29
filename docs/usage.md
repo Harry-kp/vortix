@@ -331,7 +331,7 @@ install it exits 1 and names the right way, such as `brew upgrade vortix`,
 `--json` gives a versioned envelope: `schema_version`, `ok`, `command`, then `data` on success
 (plus `next_actions` when there are any) or `error: {code, message, hint}` on failure.
 `status --watch --json` prints one object per line. `report` and `completions` always print
-plain text. A mistyped command line exits 2, under `--json` with error code `usage`.
+plain text. Under `--json`, a mistyped command line gives error code `usage`.
 `list --json` and `show --json` give each profile's `profile_id`, which a rename keeps.
 
 In `status --json`, `data.connections` lists every tunnel, `data.primary` names the one the kernel
@@ -343,7 +343,7 @@ is connected, otherwise `null`.
 |---|---|
 | 0 | Success |
 | 1 | General error |
-| 2 | Needs root |
+| 2 | Needs root, or a mistyped command line |
 | 3 | Profile not found |
 | 4 | State conflict (a conflicting tunnel, another Vortix running, a tunnel Vortix did not start, a second NetBird network or the NetBird app's own service, a profile name already taken, or renaming or deleting a connected profile) |
 | 5 | Missing dependency (WireGuard tools, `openvpn`, `netbird`, or on Linux `resolvconf`/`systemd-resolved`) |
