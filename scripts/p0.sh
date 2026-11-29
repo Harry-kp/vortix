@@ -161,9 +161,11 @@ tui_start() { # cols rows — returns once the VPN service is ready for keys
 key() { $TM send-keys -t vortix-p0 "$@"; sleep "${DELAY:-2}"; }
 frame() { $TM capture-pane -p -t vortix-p0 2>/dev/null; }
 tui_stop() { # returns once the TUI has exited, so its lifecycle lock is free for the next command
-    local pid i
-    pid=$($TM list-panes -t vortix-p0 -F '#{pane_pid}' 2>/dev/null | head -1)
-    $TM send-keys -t vortix-p0 q 2>/dev/null
+    local pane pid i
+    # the TUI's own pane: S1 opens a second window, which becomes the active one
+    pane=$($TM list-panes -s -t vortix-p0 -F '#{pane_id} #{pane_pid}' 2>/dev/null | head -1)
+    pid=${pane#* } pane=${pane%% *}
+    [ -n "$pane" ] && $TM send-keys -t "$pane" q 2>/dev/null
     for i in $(seq 50); do [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null || break; sleep 0.2; done
     $TM kill-server 2>/dev/null
 }
