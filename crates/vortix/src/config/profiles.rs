@@ -85,7 +85,7 @@ pub(crate) fn prepare_profile_import(
         .to_lowercase();
 
     // Read the file content first (needed for content-based detection)
-    let content = fs::read_to_string(path).map_err(|e| {
+    let mut content = fs::read_to_string(path).map_err(|e| {
         logger::log(
             LogLevel::Error,
             "IMPORT",
@@ -93,6 +93,10 @@ pub(crate) fn prepare_profile_import(
         );
         format!("Failed to read file: {e}")
     })?;
+    // Windows editors add a byte-order mark that wg-quick does not skip.
+    if content.starts_with('\u{feff}') {
+        content.drain(..'\u{feff}'.len_utf8());
+    }
 
     let protocol = match extension.as_str() {
         "ovpn" => ProtocolKind::OpenVpn,

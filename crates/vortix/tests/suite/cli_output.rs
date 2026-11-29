@@ -208,3 +208,19 @@ fn importing_an_unreadable_path_suggests_sudo() {
         assert!(stderr.contains("Re-run with: sudo"), "{stderr}");
     }
 }
+
+#[test]
+fn a_profile_saved_with_a_byte_order_mark_imports_without_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = tempfile::tempdir().unwrap();
+    let file = source.path().join("wg0.conf");
+    std::fs::write(
+        &file,
+        "\u{feff}[Interface]\nPrivateKey = a2V5\nAddress = 10.0.0.2/32\n[Peer]\nPublicKey = a2V5\nAllowedIPs = 0.0.0.0/0\nEndpoint = 192.0.2.1:51820\n",
+    )
+    .unwrap();
+    let out = vortix(dir.path(), &["import", file.to_str().unwrap()]);
+    assert!(out.status.success(), "{out:?}");
+    let stored = std::fs::read(dir.path().join("profiles/wg0.conf")).unwrap();
+    assert!(stored.starts_with(b"[Interface]"));
+}
