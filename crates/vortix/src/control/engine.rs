@@ -111,11 +111,7 @@ pub(super) struct Engine {
     external: Vec<String>,
     last_connected: BTreeMap<ProfileId, SystemTime>,
     last_generation: u64,
-    hooks: Option<(
-        tokio::runtime::Runtime,
-        crate::hooks::HookRunner,
-        crate::hooks::HookDiagnostics,
-    )>,
+    hooks: Option<Hooks>,
     /// Per up `WireGuard` tunnel: its health, peer activity and receipt as last read or written.
     health: BTreeMap<
         ProfileId,
@@ -197,7 +193,7 @@ impl Engine {
                 NetworkPlan::default(),
                 Arc::clone(&ownership),
             ),
-            hooks: start_hooks(&config.config_dir),
+            hooks: None,
             health: BTreeMap::new(),
             config,
             state: State::new(kill_switch),
@@ -235,6 +231,10 @@ impl Engine {
         engine.state.held_drop = persisted.is_some_and(|state| {
             state.mode == KillSwitchMode::Auto && state.state == KillSwitchState::Blocking
         });
+        match start_hooks(&engine.config.config_dir) {
+            Ok(hooks) => engine.hooks = hooks,
+            Err(error) => engine.notice(Level::Warning, format!("Hooks are off: {error}")),
+        }
         engine.adopt(&scan.sessions);
         engine.net = Net::new(
             engine.config.config_dir.clone(),
@@ -1612,24 +1612,24 @@ fn session<'a>(sessions: &'a [ActiveSession], name: &str) -> Option<&'a ActiveSe
     sessions.iter().find(|session| session.name == name)
 }
 
-fn start_hooks(
-    config_dir: &std::path::Path,
-) -> Option<(
+type Hooks = (
     tokio::runtime::Runtime,
     crate::hooks::HookRunner,
     crate::hooks::HookDiagnostics,
-)> {
+);
+
+fn start_hooks(config_dir: &std::path::Path) -> Result<Option<Hooks>, String> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .thread_name("vortix-hooks")
         .enable_all()
         .build()
-        .ok()?;
-    let (runner, diagnostics) = {
+        .map_err(|error| error.to_string())?;
+    let started = {
         let _guard = runtime.enter();
         crate::hooks::start(config_dir)?
     };
-    Some((runtime, runner, diagnostics))
+    Ok(started.map(|(runner, diagnostics)| (runtime, runner, diagnostics)))
 }
 
 #[cfg(test)]

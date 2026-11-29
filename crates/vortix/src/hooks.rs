@@ -684,30 +684,24 @@ mod runner {
     }
 }
 
-/// Start the configured hooks, or `None` when there are none or they cannot
-/// run. Hooks never affect lifecycle correctness. Must run inside a tokio
-/// runtime.
-pub(crate) fn start(config_dir: &Path) -> Option<(HookRunner, HookDiagnostics)> {
-    let started = (|| {
-        let settings =
-            crate::config::Settings::load(config_dir, crate::config::EngineSettings::default())
-                .map_err(|error| error.to_string())?;
-        if settings.hooks.is_empty() {
-            return Ok(None);
-        }
-        let owner = crate::config::owned_file::VerifiedOwner::for_standard_mode(config_dir)
+/// Start the configured hooks; `None` when there are none, `Err` when they
+/// cannot run. Hooks never affect lifecycle correctness. Must run inside a
+/// tokio runtime.
+pub(crate) fn start(config_dir: &Path) -> Result<Option<(HookRunner, HookDiagnostics)>, String> {
+    let settings =
+        crate::config::Settings::load(config_dir, crate::config::EngineSettings::default())
             .map_err(|error| error.to_string())?;
-        HookRunner::start(
-            settings.hooks,
-            owner,
-            crate::process::global_runner().clone(),
-        )
-        .map_err(|error| error.to_string())
-    })();
-    started.unwrap_or_else(|error: String| {
-        tracing::warn!(%error, "lifecycle hooks disabled");
-        None
-    })
+    if settings.hooks.is_empty() {
+        return Ok(None);
+    }
+    let owner = crate::config::owned_file::VerifiedOwner::for_standard_mode(config_dir)
+        .map_err(|error| error.to_string())?;
+    HookRunner::start(
+        settings.hooks,
+        owner,
+        crate::process::global_runner().clone(),
+    )
+    .map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
@@ -716,6 +710,22 @@ mod tests {
     async fn invalid_hook_configuration_disables_hooks() {
         let temp = tempfile::tempdir().unwrap();
         std::fs::write(temp.path().join("settings.toml"), "hooks = [not-valid]").unwrap();
-        assert!(super::start(temp.path()).is_none());
+        assert!(super::start(temp.path()).is_err());
+    }
+
+    /// Hooks that cannot run as the user say why instead of vanishing.
+    #[tokio::test]
+    async fn hooks_without_a_verifiable_user_are_an_error() {
+        let temp = tempfile::tempdir().unwrap();
+        let real = temp.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        std::fs::write(
+            real.join("settings.toml"),
+            "[[hooks]]\nevent = \"connected\"\nexecutable = \"/usr/bin/true\"\n",
+        )
+        .unwrap();
+        let link = temp.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(super::start(&link).err().unwrap().contains("symlink"));
     }
 }

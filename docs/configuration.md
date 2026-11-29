@@ -121,7 +121,9 @@ Hooks run as you, not root, after the change has happened, with a clean environm
 `VORTIX_PROTOCOL` (`wireguard`, `openvpn` or `netbird`). They cannot block or delay a connect, run at most once per event, and can be
 lost if Vortix crashes. `reconnecting` fires on a reconnect (`r`) and when Vortix will
 reconnect a dropped tunnel by itself. `VORTIX_EVENT_ID` is unique per event, across runs too.
-A hook that fails, times out or prints too much shows a warning in the Event Log. Up to 64 hooks.
+A hook that fails, times out or prints too much shows a warning in the Event Log, and so do
+hooks that cannot run as you (`Hooks are off: …`, for example in a root shell rather than
+under `sudo`). Up to 64 hooks.
 
 ## DNS
 
