@@ -45,7 +45,7 @@ fn main() -> Result<()> {
     }));
 
     // Parse arguments
-    let args = Args::parse();
+    let args = Args::try_parse().unwrap_or_else(|error| cli::output::exit_usage_error(&error));
     let output_mode = if args.json {
         cli::output::OutputMode::Json
     } else if args.quiet {

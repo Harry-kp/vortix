@@ -320,7 +320,7 @@ install it exits 1 and names the right way, such as `brew upgrade vortix`.
 `--json` gives a versioned envelope: `schema_version`, `ok`, `command`, then `data` on success
 (plus `next_actions` when there are any) or `error: {code, message, hint}` on failure.
 `status --watch --json` prints one object per line. `report` and `completions` always print
-plain text.
+plain text. A mistyped command line exits 2, under `--json` with error code `usage`.
 
 In `status --json`, `data.connections` lists every tunnel, `data.primary` names the one the kernel
 sends internet traffic through (a full tunnel, or a NetBird network using an exit node; `null`

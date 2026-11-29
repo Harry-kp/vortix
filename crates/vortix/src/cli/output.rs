@@ -206,6 +206,39 @@ fn print_error(mode: OutputMode, command: &str, err: CliError) {
     }
 }
 
+/// A command-line usage error: in the JSON envelope when `--json` was
+/// given, otherwise clap's own text. Help and `--version` stay text.
+pub fn exit_usage_error(error: &clap::Error) -> ! {
+    use clap::CommandFactory as _;
+    let lenient = crate::cli::args::Args::command()
+        .ignore_errors(true)
+        .try_get_matches_from(std::env::args_os());
+    let json = lenient.as_ref().is_ok_and(|matches| {
+        let flag = |m: &clap::ArgMatches| matches!(m.try_get_one::<bool>("json"), Ok(Some(true)));
+        flag(matches) || matches.subcommand().is_some_and(|(_, sub)| flag(sub))
+    });
+    if !json || !error.use_stderr() {
+        error.exit();
+    }
+    let sub = lenient
+        .ok()
+        .and_then(|m| m.subcommand_name().map(str::to_string));
+    let rendered = error.render().to_string();
+    let message = rendered.trim_start_matches("error: ").split("\n\n").next();
+    print_error(
+        OutputMode::Json,
+        sub.as_deref().unwrap_or("vortix"),
+        CliError {
+            code: "usage",
+            message: message.unwrap_or_default().to_string(),
+            hint: Some(sub.as_ref().map_or("See: vortix --help".into(), |s| {
+                format!("See: vortix {s} --help")
+            })),
+        },
+    );
+    std::process::exit(error.exit_code());
+}
+
 /// Convenience: build a `CliError` for permission denied.
 #[must_use]
 pub fn err_permission_denied() -> CliError {
