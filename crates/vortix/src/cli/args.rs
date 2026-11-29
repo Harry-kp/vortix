@@ -11,18 +11,8 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand, ValueHint};
 
 /// VPN terminal UI (TUI) for `WireGuard` and `OpenVPN` with multi-tunnel control, real-time telemetry, and a kill switch.
-///
-/// Run without arguments to launch the interactive dashboard.
-/// Use subcommands for headless CLI operations (ideal for scripts, cron, and AI agents).
-///
-/// EXAMPLES:
-///     vortix                            Launch TUI dashboard
-///     sudo vortix up work-vpn           Connect to 'work-vpn'
-///     vortix status --json              Machine-readable connection status
-///     vortix list --names-only          Profile names for scripting
-///     vortix completions bash > ~/.local/share/bash-completion/completions/vortix
 #[derive(Parser, Debug)]
-#[command(author, version, about, long_about = None, after_long_help = GLOBAL_EXAMPLES)]
+#[command(author, version, about, long_about = None, after_long_help = EXIT_CODES)]
 pub struct Args {
     /// Override config directory
     #[arg(
@@ -52,16 +42,7 @@ pub struct Args {
     pub command: Option<Commands>,
 }
 
-const GLOBAL_EXAMPLES: &str = "\
-GLOBAL FLAGS:
-    -j, --json          Machine-readable JSON output
-    -q, --quiet         Suppress all output except errors
-    -v, --verbose       Verbose debug output
-    -C, --config-dir    Override config directory
-
-ENVIRONMENT VARIABLES:
-    VORTIX_CONFIG_DIR   Override config directory
-
+const EXIT_CODES: &str = "\
 EXIT CODES:
     0  Success
     1  General error
