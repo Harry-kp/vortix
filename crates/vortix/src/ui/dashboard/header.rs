@@ -522,8 +522,7 @@ fn append_tunnels_strip(
         return line;
     }
 
-    let separator = " │ ";
-    let sep_w = separator.width();
+    let sep_w = STRIP_DIVIDER.width();
 
     // ── Tier 1: full names.
     let full_inner = build_strip_inner(&visible, app);
@@ -708,8 +707,12 @@ fn build_dotrow(
 }
 
 /// Push the assembled strip spans onto the trailing edge of the header line.
+/// The strip follows the kill-switch indicator, which already ends in a space.
+const STRIP_DIVIDER: &str = "│ ";
+
 fn push_strip(line: &mut Line<'static>, with_label: bool, inner: &[Span<'static>]) {
-    line.spans.push(helpers::divider_padded());
+    line.spans
+        .push(Span::styled(STRIP_DIVIDER, helpers::divider().style));
     if with_label {
         line.spans.push(Span::styled(
             "Tunnels: ",
@@ -940,6 +943,19 @@ mod tests {
             let out = render_to_string(&app, 80, 1);
             assert!(out.starts_with(expected), "{out}");
         }
+    }
+
+    /// The tunnels strip follows the kill switch with one space, like every
+    /// other divider in the header.
+    #[test]
+    fn the_tunnels_strip_is_divided_like_the_rest_of_the_header() {
+        let mut app = App::new_test();
+        app.set_tunnels_for_test(
+            vec![up_view("corp"), up_view("lab")],
+            Some(ProfileId::new("corp")),
+        );
+        let out = render_to_string(&app, 120, 1);
+        assert!(out.contains("KS:Off │ Tunnels: ["), "{out}");
     }
 
     #[test]
