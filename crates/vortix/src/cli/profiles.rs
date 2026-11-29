@@ -57,20 +57,18 @@ pub(super) fn handle_list(
         profiles.retain(|p| p.protocol.to_string().eq_ignore_ascii_case(proto));
     }
 
-    if profiles.is_empty() {
+    if profiles.is_empty() && !names_only {
+        let import = crate::cli::output::vortix_command(&["import"]);
         match mode {
             OutputMode::Human => match protocol_filter.filter(|_| !all.is_empty()) {
                 Some(proto) => println!("No profiles match --protocol {proto}."),
-                None => println!("No profiles found. Import one: vortix import <PATH>"),
+                None => println!("No profiles found. Import one: {import} <PATH>"),
             },
             OutputMode::Json => print_success(
                 mode,
                 "list",
                 &Vec::<ProfileEntry>::new(),
-                vec![format!(
-                    "{} <PATH> --json",
-                    crate::cli::output::vortix_command(&["import"])
-                )],
+                vec![format!("{import} <PATH> --json")],
             ),
             OutputMode::Quiet => {}
         }

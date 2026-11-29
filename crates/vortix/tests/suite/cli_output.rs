@@ -31,3 +31,16 @@ fn usage_errors_under_json_print_the_error_envelope() {
     assert_eq!(text.status.code(), Some(2));
     assert!(text.stdout.is_empty());
 }
+
+#[test]
+fn names_only_prints_no_prose_when_nothing_matches() {
+    let dir = tempfile::tempdir().unwrap();
+    for args in [
+        &["list", "--names-only"][..],
+        &["list", "-1", "--protocol", "netbird"],
+    ] {
+        let out = vortix(dir.path(), args);
+        assert!(out.status.success(), "{args:?}");
+        assert!(out.stdout.is_empty(), "{args:?}: {out:?}");
+    }
+}
