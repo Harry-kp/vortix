@@ -245,15 +245,15 @@ fn render_unmanaged_line(app: &App, ks_indicator: Span<'static>) -> Line<'static
     ])
 }
 
-/// Session uptime as `▲Nd HH:MM:SS`, dropping the units it doesn't need.
-fn format_uptime(elapsed: u64) -> String {
+/// A duration as `Nd HH:MM:SS`, dropping the units it doesn't need.
+fn format_duration(elapsed: u64) -> String {
     let (h, m, s) = (elapsed / 3600, (elapsed % 3600) / 60, elapsed % 60);
     if elapsed >= 86400 {
-        format!("▲{}d {:02}:{:02}:{:02}", elapsed / 86400, h % 24, m, s)
+        format!("{}d {:02}:{:02}:{:02}", elapsed / 86400, h % 24, m, s)
     } else if elapsed >= 3600 {
-        format!("▲{h:02}:{m:02}:{s:02}")
+        format!("{h:02}:{m:02}:{s:02}")
     } else {
-        format!("▲{:02}:{s:02}", elapsed / 60)
+        format!("{:02}:{s:02}", elapsed / 60)
     }
 }
 
@@ -276,7 +276,10 @@ fn connected_line(
         profile_name
     };
 
-    let uptime = format_uptime(primary_snap.since.elapsed().map_or(0, |d| d.as_secs()));
+    let uptime = format!(
+        "▲{}",
+        format_duration(primary_snap.since.elapsed().map_or(0, |d| d.as_secs()))
+    );
 
     let quality_indicator = match QualityLevel::from_metrics(
         app.runtime.latency_ms,
@@ -428,7 +431,11 @@ fn render_primary_line(
                 Span::styled(profile_name, muted),
                 Span::styled(")", muted),
                 Span::styled(
-                    format!(" {elapsed}s"),
+                    if elapsed < 60 {
+                        format!(" {elapsed}s")
+                    } else {
+                        format!(" {}", format_duration(elapsed))
+                    },
                     Style::default().fg(theme::current().accent_secondary),
                 ),
             ];
@@ -903,6 +910,19 @@ mod tests {
         let out = render_to_string(&app, 80, 1);
         assert!(out.contains("KS:VPN-only"), "{out}");
         assert!(out.contains("us-east"), "{out}");
+    }
+
+    /// A reconnect that waits for hours reads as a duration, not "10800s".
+    #[test]
+    fn a_long_wait_reads_as_a_duration() {
+        let mut app = App::new_test();
+        let mut view = up_view("work");
+        view.phase = Phase::Waiting { retry_at: None };
+        view.since = std::time::SystemTime::now() - std::time::Duration::from_secs(3 * 3600 + 5);
+        app.set_tunnels_for_test(vec![view], Some(ProfileId::new("work")));
+        let out = render_to_string(&app, 80, 1);
+        assert!(out.contains(" 03:00:0"), "{out}");
+        assert!(!out.contains("s │"), "{out}");
     }
 
     #[test]
