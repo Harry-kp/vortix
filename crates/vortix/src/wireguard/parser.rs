@@ -92,15 +92,21 @@ impl WgParsedProfile {
 ///
 /// # Errors
 ///
-/// Currently returns errors only when the input contains a section header
-/// that's neither `[Interface]` nor `[Peer]`; future stricter validation can
-/// expand the error set.
+/// A profile that is too large, holds a NUL byte, a malformed section header,
+/// too many peers or routes, or a `PreUp`/`PostUp`/`PreDown`/`PostDown` hook.
 #[allow(clippy::too_many_lines)]
 pub fn parse_wg_conf(text: &str) -> Result<WgParsedProfile, ParseError> {
     if text.len() > MAX_CONFIG_BYTES {
         return Err(ParseError::MalformedField {
             field: "profile",
             detail: format!("exceeds {MAX_CONFIG_BYTES} bytes"),
+        });
+    }
+    // wg-quick's shell drops NUL bytes, so `Pre\0Up` would run as `PreUp`.
+    if text.contains('\0') {
+        return Err(ParseError::MalformedField {
+            field: "profile",
+            detail: "contains a NUL byte".into(),
         });
     }
     let mut profile = WgParsedProfile {
@@ -116,7 +122,14 @@ pub fn parse_wg_conf(text: &str) -> Result<WgParsedProfile, ParseError> {
         if line.is_empty() {
             continue;
         }
-        if let Some(header) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        // wg-quick changes section on any line starting with `[`, `[Interface] = x` included.
+        if line.starts_with('[') {
+            let Some(header) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) else {
+                return Err(ParseError::MalformedField {
+                    field: "section",
+                    detail: format!("`{line}` is not a header such as [Interface] or [Peer]"),
+                });
+            };
             // Finalize any in-flight peer before switching section.
             if let Some(peer) = current_peer.take() {
                 if profile.peers.len() >= MAX_CONFIG_PEERS {
@@ -270,6 +283,20 @@ mod tests {
             "[Interface]\nPrivateKey = abc\n{line}\n\n[Peer]\nPublicKey = xyz\nAllowedIPs = 0.0.0.0/0, ::/0\nEndpoint = 1.2.3.4:51820\n"
         ))
         .unwrap()
+    }
+
+    /// `wg-quick` enters `[Interface]` on the text before `=` and drops NUL bytes,
+    /// so neither may hide a hook from this parser.
+    #[test]
+    fn a_hook_behind_a_header_with_a_value_or_a_nul_is_refused() {
+        let peer = "[Peer]\nPublicKey = xyz\nEndpoint = 192.0.2.1:51820\nAllowedIPs = 0.0.0.0/0\n";
+        for tail in [
+            "[Interface] = x\nPreUp = touch /tmp/p\n",
+            "[Interface]\nPre\0Up = touch /tmp/p\n",
+        ] {
+            assert!(parse_wg_conf(&format!("{peer}{tail}")).is_err(), "{tail:?}");
+        }
+        assert!(parse_wg_conf(&format!("[Interface] # x\nPrivateKey = a\n{peer}")).is_ok());
     }
 
     #[test]
