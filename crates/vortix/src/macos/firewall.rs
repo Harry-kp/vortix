@@ -185,10 +185,12 @@ impl PfFirewall {
                 .unwrap();
                 // `flags any`: a connection opened before the firewall (a TCP
                 // tunnel's own transport) has no state and is mid-stream, so
-                // the default SYN-only match would drop it.
+                // the default SYN-only match would drop it. `if-bound`: a
+                // floating state would let a flow opened on the tunnel keep
+                // leaving on the physical interface after the tunnel drops.
                 writeln!(
                     rules,
-                    "pass out quick on {} all flags any",
+                    "pass out quick on {} all flags any keep state (if-bound)",
                     tunnel.interface
                 )
                 .unwrap();
@@ -367,13 +369,8 @@ fn pfctl_normalized_generated_rule(rule: &str) -> Option<String> {
             "pass out quick proto udp all group = {group} keep state"
         ));
     }
-    if let Some(interface) = rule
-        .strip_prefix("pass out quick on ")
-        .and_then(|rest| rest.strip_suffix(" all flags any"))
-    {
-        return Some(format!(
-            "pass out quick on {interface} all flags any keep state"
-        ));
+    if rule == "pass out quick on lo0 all flags any" {
+        return Some("pass out quick on lo0 all flags any keep state".into());
     }
     if let Some(destination) = rule
         .strip_prefix("pass out quick to ")
@@ -807,7 +804,7 @@ mod tests {
             "pass out quick inet6 proto ipv6-icmp from any to ff02::/16 icmp6-type routersol no state",
             "pass out quick inet6 proto ipv6-icmp from any to ff02::/16 icmp6-type neighbrsol no state",
             "pass out quick inet6 proto ipv6-icmp from any to ff02::/16 icmp6-type neighbradv no state",
-            "pass out quick on utun4 all flags any keep state",
+            "pass out quick on utun4 all flags any keep state (if-bound)",
             "pass out quick inet from any to 198.51.100.7 flags any keep state",
         ];
         let generated = PfFirewall::generate_pf_rules(&active);
@@ -1032,7 +1029,10 @@ mod tests {
             .unwrap();
         assert!(last.starts_with("block drop out quick all label \"vortix-policy:"));
         assert!(rules.find("pass out quick on utun3").unwrap() < rules.find(last).unwrap());
-        let missing_allow = rules.replace("pass out quick on utun3 all flags any\n", "");
+        let missing_allow = rules.replace(
+            "pass out quick on utun3 all flags any keep state (if-bound)\n",
+            "",
+        );
         assert_ne!(
             PfFirewall::canonical_pf_rules(&missing_allow),
             PfFirewall::canonical_pf_rules(&rules)
@@ -1149,7 +1149,7 @@ pass out quick inet6 proto icmp6 from any to ff02::/16 icmp6-type neighbrsol no 
 pass out quick inet6 proto icmp6 from any to ff02::/16 icmp6-type neighbradv no state
 
 # Tunnel: utun3 (primary=true)
-pass out quick on utun3 all flags any
+pass out quick on utun3 all flags any keep state (if-bound)
 pass out quick to 1.2.3.4 flags any
 
 # Default: block all remaining egress
@@ -1202,11 +1202,11 @@ pass out quick inet6 proto icmp6 from any to ff02::/16 icmp6-type neighbrsol no 
 pass out quick inet6 proto icmp6 from any to ff02::/16 icmp6-type neighbradv no state
 
 # Tunnel: utun3 (primary=true)
-pass out quick on utun3 all flags any
+pass out quick on utun3 all flags any keep state (if-bound)
 pass out quick to 1.2.3.4 flags any
 
 # Tunnel: utun4 (primary=false)
-pass out quick on utun4 all flags any
+pass out quick on utun4 all flags any keep state (if-bound)
 pass out quick to 5.6.7.8 flags any
 
 # Default: block all remaining egress
