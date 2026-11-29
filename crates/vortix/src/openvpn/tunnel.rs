@@ -22,7 +22,7 @@ use tracing::{debug, info, warn};
 
 use crate::openvpn::management::ManagementAuthError;
 use crate::openvpn::parser::{
-    dns_setting, forbidden_effective_directive, parse_ovpn_conf, DnsSetting,
+    dns_setting, forbidden_effective_directive, option_words, parse_ovpn_conf, DnsSetting,
 };
 use crate::openvpn::push::latest_completed_push_options;
 
@@ -69,8 +69,8 @@ fn sanitize_managed_config(text: &str) -> Result<String, TunnelError> {
     let mut output = String::with_capacity(text.len());
     for line in text.split_inclusive('\n') {
         validate_managed_line(line).map_err(|error| TunnelError::Subprocess(error.to_string()))?;
-        let directive = line.split(['#', ';']).next().unwrap_or_default();
-        let mut tokens = directive.split_whitespace();
+        let words = option_words(line);
+        let mut tokens = words.iter().map(String::as_str);
         let first = tokens.next().unwrap_or_default().trim_start_matches('-');
         let is_dns =
             first.eq_ignore_ascii_case("dns") || !matches!(dns_setting(first, tokens), Ok(None));
@@ -1379,9 +1379,9 @@ mod tests {
 
     #[test]
     fn managed_config_strips_local_dns_but_preserves_other_options() {
-        let input = "client\ndhcp-option DNS 1.1.1.1\ndhcp-option DOMAIN corp.example\ndhcp-option NTP 10.0.0.1\nremote vpn.example 1194\n";
+        let input = "client\ndhcp-option DNS 1.1.1.1\n\\ \"dhcp-option\" DNS 9.9.9.9\ndhcp-option DOMAIN corp.example\ndhcp-option NTP 10.0.0.1\nremote vpn.example 1194\n";
         let output = sanitize_managed_config(input).unwrap();
-        assert!(!output.contains("dhcp-option DNS"));
+        assert!(!output.contains("DNS"), "{output}");
         assert!(!output.contains("dhcp-option DOMAIN"));
         assert!(output.contains("dhcp-option NTP 10.0.0.1"));
         assert!(output.contains("remote vpn.example 1194"));

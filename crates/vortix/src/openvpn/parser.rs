@@ -485,8 +485,6 @@ fn effective_option_tokens(line: &str, limit: usize) -> Option<Vec<String>> {
     Some(tokens)
 }
 
-/// Tokenize the security-relevant prefix using `OpenVPN`'s config-file quoting
-/// rules. `None` means `OpenVPN` would reject the malformed line itself.
 /// The words of one pushed option, split as `OpenVPN` splits it; none for one
 /// it cannot parse.
 pub(crate) fn option_words(option: &str) -> Vec<String> {
@@ -498,44 +496,56 @@ pub(crate) fn openvpn_space(ch: char) -> bool {
     matches!(ch, ' ' | '\t' | '\n' | '\x0B' | '\x0C' | '\r')
 }
 
+/// A port of `OpenVPN`'s `parse_line`, fed the line as `fgets` gives it, with a
+/// leading byte-order mark skipped. `None` for a line `OpenVPN` rejects itself.
 fn openvpn_option_tokens(line: &str, limit: usize) -> Option<Vec<String>> {
-    let mut chars = line.chars().peekable();
+    #[derive(PartialEq)]
+    enum State {
+        Initial,
+        Unquoted,
+        Quoted,
+        SingleQuoted,
+    }
+    let line = line.strip_prefix('\u{feff}').unwrap_or(line);
     let mut tokens = Vec::with_capacity(limit.min(8));
-
-    while tokens.len() < limit {
-        while chars.next_if(|ch| openvpn_space(*ch)).is_some() {}
-        if chars.peek().is_none_or(|ch| matches!(ch, '#' | ';')) {
-            break;
+    let mut token = String::new();
+    let mut state = State::Initial;
+    let mut backslash = false;
+    for ch in line.chars().chain(['\n', '\0']) {
+        if !backslash && ch == '\\' && state != State::SingleQuoted {
+            backslash = true;
+            continue;
         }
-
-        let quote = chars.next_if(|ch| matches!(ch, '\'' | '"'));
-        let mut token = String::new();
-        let mut closed = quote.is_none();
-        while let Some(ch) = chars.next() {
-            if quote == Some('\'') {
-                if ch == '\'' {
-                    closed = true;
-                    break;
-                }
-                token.push(ch);
-            } else if ch == '"' && quote == Some('"') {
-                closed = true;
-                break;
-            } else if ch == '\\' {
-                token.push(chars.next()?);
-            } else if quote.is_none() && openvpn_space(ch) {
-                break;
-            } else {
-                token.push(ch);
+        let mut out = None;
+        let mut done = false;
+        match state {
+            State::Initial if openvpn_space(ch) || ch == '\0' => {}
+            State::Initial if matches!(ch, '#' | ';') => break,
+            State::Initial if !backslash && ch == '"' => state = State::Quoted,
+            State::Initial if !backslash && ch == '\'' => state = State::SingleQuoted,
+            State::Initial => {
+                out = Some(ch);
+                state = State::Unquoted;
             }
+            State::Unquoted if !backslash && (openvpn_space(ch) || ch == '\0') => done = true,
+            State::Quoted if !backslash && ch == '"' => done = true,
+            State::SingleQuoted if ch == '\'' => done = true,
+            _ => out = Some(ch),
         }
-        if !closed {
+        if done {
+            tokens.push(std::mem::take(&mut token));
+            state = State::Initial;
+        }
+        if backslash && out.is_some_and(|ch| !matches!(ch, '\\' | '"') && !openvpn_space(ch)) {
             return None;
         }
-        tokens.push(token);
+        backslash = false;
+        token.extend(out.filter(|ch| *ch != '\0'));
+        if tokens.len() >= limit {
+            break;
+        }
     }
-
-    Some(tokens)
+    (state == State::Initial).then_some(tokens)
 }
 
 fn reject_privileged_directive(line: &str) -> Result<(), ParseError> {
@@ -721,6 +731,9 @@ mod tests {
             "SeTeNv OpT providers legacy default",
             "setenv opt --config nested.ovpn",
             "\"up\" ./up.sh",
+            "\\ up ./up.sh",
+            "\u{feff}up ./up.sh",
+            "up ./up.sh \\",
         ] {
             let error = parse_ovpn_conf(&format!("client\n{directive}\n"))
                 .expect_err("effective privileged aliases must be rejected")
