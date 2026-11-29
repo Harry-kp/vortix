@@ -126,20 +126,26 @@ impl OvpnParsedProfile {
 /// profiles report `false`.
 #[must_use]
 pub fn needs_credentials(path: &std::path::Path) -> bool {
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|text| parse_ovpn_conf(&text).ok())
-        .is_some_and(|parsed| parsed.interactive_auth)
+    parse_ovpn_file(path).is_ok_and(|parsed| parsed.interactive_auth)
 }
 
 /// The `static-challenge` prompt of the profile at `path`, if it has one.
 #[must_use]
 pub fn static_challenge_prompt(path: &std::path::Path) -> Option<String> {
-    let text = std::fs::read_to_string(path).ok()?;
-    parse_ovpn_conf(&text)
+    parse_ovpn_file(path)
         .ok()?
         .static_challenge
         .map(|sc| sc.prompt)
+}
+
+/// Read and parse the profile at `path`.
+///
+/// # Errors
+///
+/// The read error, or the parse error, as text.
+pub fn parse_ovpn_file(path: &std::path::Path) -> Result<OvpnParsedProfile, String> {
+    let text = std::fs::read_to_string(path).map_err(|error| format!("read profile: {error}"))?;
+    parse_ovpn_conf(&text).map_err(|error| error.to_string())
 }
 
 /// Parse a `.ovpn` body into [`OvpnParsedProfile`].

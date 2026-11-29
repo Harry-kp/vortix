@@ -21,7 +21,9 @@ use crate::tunnel::{TunnelError, TunnelExecutionContext, TunnelHandle, TunnelKin
 use tracing::{debug, info, warn};
 
 use crate::openvpn::management::ManagementAuthError;
-use crate::openvpn::parser::{dns_setting, option_words, parse_ovpn_conf, DnsSetting};
+use crate::openvpn::parser::{
+    dns_setting, option_words, parse_ovpn_conf, parse_ovpn_file, DnsSetting,
+};
 use crate::openvpn::push::latest_completed_push_options;
 
 /// Quality of the DNS intent recovered from an `OpenVPN` session log.
@@ -422,12 +424,8 @@ impl OvpnTunnel {
         &self,
         profile: &Profile,
     ) -> Result<OvpnDnsEvidence, TunnelError> {
-        let profile_text = std::fs::read_to_string(&profile.config_path).map_err(|error| {
-            TunnelError::Subprocess(format!("read OpenVPN profile for DNS intent: {error}"))
-        })?;
-        let parsed = parse_ovpn_conf(&profile_text).map_err(|error| {
-            TunnelError::Subprocess(format!("parse OpenVPN DNS intent: {error}"))
-        })?;
+        let parsed = parse_ovpn_file(&profile.config_path)
+            .map_err(|error| TunnelError::Subprocess(format!("OpenVPN DNS intent: {error}")))?;
         let log_path = self.runtime_log_path(profile);
         let log = match read_log(&log_path) {
             Ok(log) => log,
@@ -449,12 +447,8 @@ impl OvpnTunnel {
         &self,
         profile: &Profile,
     ) -> Result<OvpnRuntimeEvidence, TunnelError> {
-        let profile_text = std::fs::read_to_string(&profile.config_path).map_err(|error| {
-            TunnelError::Subprocess(format!("read OpenVPN profile runtime intent: {error}"))
-        })?;
-        let parsed = parse_ovpn_conf(&profile_text).map_err(|error| {
-            TunnelError::Subprocess(format!("parse OpenVPN runtime intent: {error}"))
-        })?;
+        let parsed = parse_ovpn_file(&profile.config_path)
+            .map_err(|error| TunnelError::Subprocess(format!("OpenVPN runtime intent: {error}")))?;
         let log_path = self.runtime_log_path(profile);
         let log = read_log(&log_path).map_err(|error| {
             TunnelError::Subprocess(format!(
@@ -1089,6 +1083,7 @@ fn cleanup_startup_failure(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::openvpn::parser::parse_ovpn_conf;
 
     fn managed_config(
         profile: &Profile,

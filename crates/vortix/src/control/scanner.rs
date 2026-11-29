@@ -529,10 +529,7 @@ fn check_openvpn_process(
         }
     }
 
-    let parsed = std::fs::read_to_string(config_path)
-        .ok()
-        .and_then(|text| crate::openvpn::parser::parse_ovpn_conf(&text).ok());
-    if let Some(parsed) = parsed {
+    if let Ok(parsed) = crate::openvpn::parser::parse_ovpn_file(config_path) {
         if session.details.endpoint.is_empty() {
             if let Some(remote) = parsed.remotes.first() {
                 session.details.endpoint = format!("{}:{}", remote.host, remote.port);
