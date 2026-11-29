@@ -44,3 +44,25 @@ fn names_only_prints_no_prose_when_nothing_matches() {
         assert!(out.stdout.is_empty(), "{args:?}: {out:?}");
     }
 }
+
+#[test]
+fn a_profile_name_with_a_line_break_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = tempfile::tempdir().unwrap();
+    let body = "client\ndev tun\nproto udp\nremote 192.0.2.1 1194\n";
+    let broken = source.path().join("a\nb.ovpn");
+    std::fs::write(&broken, body).unwrap();
+    let out = vortix(dir.path(), &["import", broken.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("Rename the file"));
+
+    let plain = source.path().join("work.ovpn");
+    std::fs::write(&plain, body).unwrap();
+    assert!(vortix(dir.path(), &["import", plain.to_str().unwrap()])
+        .status
+        .success());
+    let out = vortix(dir.path(), &["rename", "work", "a\nb"]);
+    assert_eq!(out.status.code(), Some(1));
+    let listed = vortix(dir.path(), &["list", "--names-only"]);
+    assert_eq!(String::from_utf8_lossy(&listed.stdout), "work\n");
+}

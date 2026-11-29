@@ -33,6 +33,10 @@ pub fn validate_profile_name(name: &str) -> Result<(), String> {
         "must not start with '.'"
     } else if name.contains(['/', '\\']) || name.contains("..") {
         "must not contain path separators or '..'"
+    } else if name.contains(char::is_control) {
+        "must not contain control characters such as a line break"
+    } else if name.trim() != name {
+        "must not start or end with a space"
     } else {
         return Ok(());
     };
@@ -353,6 +357,10 @@ mod tests {
             .unwrap_err()
             .contains("separators"));
         assert!(validate_profile_name("a..b").unwrap_err().contains("'..'"));
+        assert!(validate_profile_name("a\nb")
+            .unwrap_err()
+            .contains("control"));
+        assert!(validate_profile_name(" a").unwrap_err().contains("space"));
         assert!(validate_profile_name("work-eu").is_ok());
     }
 

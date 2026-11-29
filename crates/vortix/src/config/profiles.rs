@@ -130,6 +130,8 @@ pub(crate) fn prepare_profile_import(
         ProtocolKind::Mesh(_) => parse_mesh_config(&content, path)?,
     };
 
+    crate::profile::validate_profile_name(&name)
+        .map_err(|reason| format!("{reason}. Rename the file and import it again"))?;
     let dest_filename = format!("{name}.{extension}");
 
     // Ensure unique destination path to avoid overwriting existing profiles
