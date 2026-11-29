@@ -66,3 +66,28 @@ fn a_profile_name_with_a_line_break_is_refused() {
     let listed = vortix(dir.path(), &["list", "--names-only"]);
     assert_eq!(String::from_utf8_lossy(&listed.stdout), "work\n");
 }
+
+#[test]
+fn status_watch_into_a_pipe_prints_a_line_per_update() {
+    use std::io::Read as _;
+    let dir = tempfile::tempdir().unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_vortix"))
+        .arg("-C")
+        .arg(dir.path())
+        .args(["status", "--watch", "--interval", "1"])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(2500));
+    child.kill().unwrap();
+    let mut out = String::new();
+    child
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut out)
+        .unwrap();
+    child.wait().unwrap();
+    assert!(!out.contains('\r'), "{out:?}");
+    assert!(out.lines().count() >= 2, "{out:?}");
+}

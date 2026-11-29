@@ -442,21 +442,24 @@ fn run_watch(interval: u64, config: &AppConfig, config_dir: &Path, mode: OutputM
                 println!("{}", serde_json::to_string(&line).unwrap_or_default());
             }
             OutputMode::Human => {
-                use std::io::Write;
+                use std::io::{IsTerminal as _, Write as _};
                 let focus = snap.focus();
-                if let Some(session) =
-                    focus.filter(|session| session.connection_state == "connected")
-                {
-                    print!("\r{}", human_status_headline(focus));
-                    if let Some(up) = session.uptime_secs {
-                        let m = up / 60;
-                        let s = up % 60;
-                        print!(" ({m}m{s}s)");
+                let mut line = match focus.filter(|s| s.connection_state == "connected") {
+                    Some(session) => {
+                        human_status_headline(focus)
+                            + &session.uptime_secs.map_or_else(String::new, |up| {
+                                format!(" ({}m{}s)", up / 60, up % 60)
+                            })
                     }
-                    print!("    ");
+                    None => snapshot_headline(&snap),
+                };
+                // A terminal redraws one line; a pipe or file gets a line per update.
+                if std::io::stdout().is_terminal() {
+                    line = format!("\r{line}    ");
                 } else {
-                    print!("\r{}    ", snapshot_headline(&snap));
+                    line.push('\n');
                 }
+                print!("{line}");
                 let _ = std::io::stdout().flush();
             }
             OutputMode::Quiet => {}

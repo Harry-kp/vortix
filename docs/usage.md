@@ -260,6 +260,8 @@ fail, so run `sudo vortix autoconnect <new-name>` after a rename. Run
 vortix status                      # --brief, --watch, --interval <secs> (default 2)
 ```
 
+`--watch` redraws one line in a terminal and prints a line per update into a pipe or file.
+
 ## Kill switch
 
 | Mode | Behaviour |
