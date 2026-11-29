@@ -33,6 +33,7 @@ const RESOLV_CONF_PATH: &str = "/etc/resolv.conf";
 const SC_STORE_NAME: &str = "vortix.dns";
 const GLOBAL_DNS_KEY: &str = "State:/Network/Global/DNS";
 const GLOBAL_IPV4_KEY: &str = "State:/Network/Global/IPv4";
+const GLOBAL_IPV6_KEY: &str = "State:/Network/Global/IPv6";
 const SETUP_SERVICES_PATTERN: &str = "Setup:/Network/Service/.*/DNS";
 const VORTIX_PRIMARY_DNS_BACKUP_KEY: &str = "State:/Network/Service/vortix/DnsBackup";
 const VORTIX_PRIMARY_DNS_OWNER_KEY: &str = "State:/Network/Service/vortix/DnsOwner";
@@ -513,10 +514,12 @@ impl MacDnsPolicy {
         reason = "typed wrapper validates the process-lifetime SystemConfiguration dictionary value"
     )]
     fn primary_service_key(&self) -> Result<String, String> {
-        let value = self
-            .dynamic_store
-            .get(GLOBAL_IPV4_KEY)?
-            .ok_or_else(|| "macOS has no active primary network service".to_string())?;
+        // An IPv6-only network has no global IPv4 state.
+        let value = match self.dynamic_store.get(GLOBAL_IPV4_KEY)? {
+            Some(value) => Some(value),
+            None => self.dynamic_store.get(GLOBAL_IPV6_KEY)?,
+        }
+        .ok_or_else(|| "macOS has no active primary network service".to_string())?;
         let dictionary = decode_plist(&value)?
             .downcast_into::<CFDictionary>()
             .ok_or_else(|| "macOS primary-service state is not a dictionary".to_string())?;
@@ -1795,6 +1798,21 @@ mod policy_tests {
             adapter.dynamic_store.get(ethernet).unwrap(),
             Some(ethernet_dns)
         );
+    }
+
+    #[test]
+    fn primary_dns_is_applied_on_an_ipv6_only_network() {
+        let temp = tempfile::tempdir().unwrap();
+        let adapter = MacDnsPolicy::at(temp.path().join("resolver"));
+        let primary = adapter.dynamic_store.get(GLOBAL_IPV4_KEY).unwrap().unwrap();
+        adapter.dynamic_store.remove(GLOBAL_IPV4_KEY).unwrap();
+        adapter
+            .dynamic_store
+            .set(GLOBAL_IPV6_KEY, &primary)
+            .unwrap();
+        let applied = adapter.apply(&policy(1, "10.80.0.1"), None, &DnsEffectiveState::default());
+        assert_eq!(applied.status, DnsEffectiveStatus::Applied, "{applied:?}");
+        assert_eq!(adapter.test_primary_dns_servers(), vec!["10.80.0.1"]);
     }
 
     #[test]
