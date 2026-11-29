@@ -210,9 +210,13 @@ fn main() -> Result<()> {
             Ok(journal) => {
                 vortix::journal::set_global_journal(journal);
             }
-            Err(e) => {
-                eprintln!("warning: failed to open journal ({e}); diagnostics will be limited");
+            Err(e) if !args.quiet => {
+                eprintln!(
+                    "warning: no session journal this run: {}: {e}",
+                    config_dir.join("sessions").display()
+                );
             }
+            Err(_) => {}
         }
     }
 

@@ -27,6 +27,10 @@ copy files into that directory by hand.
 **"config directory … is not a directory".** `-C`/`--config-dir` or `VORTIX_CONFIG_DIR` names a
 file. Point it at a directory, or at a path that does not exist yet for Vortix to create.
 
+**"warning: no session journal this run: …/sessions: …".** Vortix could not create its
+journal directory (for example, `sessions` is a file); everything else works. Remove or rename
+what is at that path.
+
 **Files in `~/.config/vortix` owned by root, or "must be a file owned by you that no other user
 can open".** Every file there must be yours and private. Give them back:
 

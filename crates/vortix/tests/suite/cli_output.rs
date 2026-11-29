@@ -224,3 +224,18 @@ fn a_profile_saved_with_a_byte_order_mark_imports_without_it() {
     let stored = std::fs::read(dir.path().join("profiles/wg0.conf")).unwrap();
     assert!(stored.starts_with(b"[Interface]"));
 }
+
+#[test]
+fn a_sessions_path_that_is_a_file_is_named_and_quiet_hides_it() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("sessions"), "").unwrap();
+    let out = vortix(dir.path(), &["list"]);
+    assert!(out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains(&dir.path().join("sessions").display().to_string()),
+        "{stderr}"
+    );
+    let quiet = vortix(dir.path(), &["-q", "list"]);
+    assert!(quiet.stderr.is_empty(), "{quiet:?}");
+}
