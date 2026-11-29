@@ -911,8 +911,6 @@ impl crate::app::App {
                 KeyCode::Char('k') | KeyCode::Up => {
                     self.handle_message(Message::ProfileMove(SelectionMove::Prev));
                 }
-                KeyCode::Char('x') => self.handle_message(Message::OpenActionMenu),
-                KeyCode::Char('b') => self.handle_message(Message::OpenBulkMenu),
                 KeyCode::Delete | KeyCode::Backspace => {
                     self.handle_message(Message::OpenDelete(None));
                 }
