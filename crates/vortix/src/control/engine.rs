@@ -1241,7 +1241,7 @@ impl Engine {
     fn publish(&mut self) {
         let target = self.applied.clone().unwrap_or_default();
         let scan = self.scan.as_ref();
-        let tunnels = self
+        let mut tunnels = self
             .state
             .tunnels()
             .map(|tunnel| TunnelView {
@@ -1282,6 +1282,16 @@ impl Engine {
             },
             intended_servers,
         };
+        if dns.status == super::DnsSecurityStatus::Unverified {
+            if let Some(tunnel) = tunnels
+                .iter_mut()
+                .find(|tunnel| primary.as_ref() == Some(&tunnel.profile_id))
+            {
+                tunnel.health = crate::tunnel::ConnectionHealth::Degraded {
+                    reason: crate::tunnel::DegradedReason::DnsNotApplied,
+                };
+            }
+        }
         let kill_switch_state =
             if self.apply_error.is_some() && self.state.kill_switch != KillSwitchMode::Off {
                 KillSwitchState::Degraded
@@ -1938,6 +1948,37 @@ mod tests {
                 HookEvent::Disconnected,
                 HookEvent::Connected
             ]
+        );
+    }
+
+    /// DNS that failed to apply shows on the primary's health, not only in
+    /// Security Guard: a handshake alone does not make it healthy.
+    #[test]
+    fn a_primary_whose_dns_failed_is_not_healthy() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = ovpn(dir.path(), "a", 5);
+        let mut text = std::fs::read_to_string(&profile.config_path).unwrap();
+        text.push_str("redirect-gateway def1\ndhcp-option DNS 10.0.0.53\n");
+        std::fs::write(&profile.config_path, text).unwrap();
+        let (mut engine, _rx) = test_engine(dir.path(), vec![profile]);
+        up(&mut engine, "a", 1);
+        engine.applied = Some(plan(&engine.state.plan_input()));
+        engine.publish();
+        assert_eq!(
+            engine.published.tunnels[0].health,
+            crate::tunnel::ConnectionHealth::Unknown
+        );
+        engine.apply_error = Some("DNS could not be applied".into());
+        engine.publish();
+        assert_eq!(
+            engine.published.dns.status,
+            super::super::DnsSecurityStatus::Unverified
+        );
+        assert_eq!(
+            engine.published.tunnels[0].health,
+            crate::tunnel::ConnectionHealth::Degraded {
+                reason: crate::tunnel::DegradedReason::DnsNotApplied
+            }
         );
     }
 

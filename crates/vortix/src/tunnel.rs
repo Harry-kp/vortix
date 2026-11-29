@@ -315,6 +315,8 @@ pub enum DegradedReason {
     HighPacketLoss { loss_percent: f32 },
     /// Telemetry reports ICMP latency above the configured threshold.
     HighLatency { latency_ms: u64 },
+    /// The tunnel's resolvers were not applied, or their apply never finished.
+    DnsNotApplied,
 }
 
 /// Health summary for an up tunnel.
@@ -397,6 +399,7 @@ impl DegradedReason {
             ),
             Self::HighPacketLoss { loss_percent } => format!("{loss_percent:.1}% packet loss"),
             Self::HighLatency { latency_ms } => format!("{latency_ms}ms latency"),
+            Self::DnsNotApplied => "DNS not applied".into(),
         }
     }
 }

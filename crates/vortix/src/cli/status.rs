@@ -85,7 +85,7 @@ pub fn scan_status(
             .interface()
             .map(str::to_string)
     };
-    let sessions: Vec<SessionStatus> = active
+    let mut sessions: Vec<SessionStatus> = active
         .iter()
         .map(|session| session_status(session, profiles, config, config_dir))
         .collect();
@@ -94,6 +94,20 @@ pub fn scan_status(
             .iter()
             .position(|session| session.interface.as_deref() == Some(interface.as_str()))
     });
+    // A primary whose DNS was not applied is not healthy, whatever its handshake says.
+    if let Some(session) = primary.and_then(|index| sessions.get_mut(index)) {
+        if profiles
+            .iter()
+            .find(|profile| session.profile.as_deref() == Some(profile.name.as_str()))
+            .is_some_and(|profile| {
+                crate::control::dns::catch_all_unapplied(config_dir, &profile.id)
+            })
+        {
+            session.health = Some(crate::tunnel::ConnectionHealth::Degraded {
+                reason: crate::tunnel::DegradedReason::DnsNotApplied,
+            });
+        }
+    }
     StatusSnapshot {
         sessions,
         primary,
