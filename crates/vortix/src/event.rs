@@ -93,7 +93,7 @@ impl EventHandler {
         }
     }
 
-    /// A function that wakes [`Self::next`] with [`Event::Refresh`].
+    /// A function that wakes [`Self::next_within`] with [`Event::Refresh`].
     pub fn waker(&self) -> impl Fn() + Send + Sync + 'static {
         let sender = self.sender.clone();
         move || {
