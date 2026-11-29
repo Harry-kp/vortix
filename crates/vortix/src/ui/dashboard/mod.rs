@@ -654,7 +654,10 @@ mod overlay_tests {
         let mut app = App::new_test();
         app.handle_message(crate::message::Message::OpenBulkMenu);
         let screen = render(&mut app);
-        assert!(screen.contains("Disconnect All"), "{screen}");
+        assert!(
+            screen.contains("Disconnect All │"),
+            "off the border: {screen}"
+        );
         assert!(
             screen.contains("┌ Bulk Actions ─"),
             "padded like every title: {screen}"
