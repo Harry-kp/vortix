@@ -1828,6 +1828,23 @@ pub mod import {
             assert!(before.width() + cursor.width() <= 20);
         }
 
+        /// Room the text before the cursor does not need goes to the text
+        /// after it, so a long path is not cut short beside empty space.
+        #[test]
+        fn the_path_window_uses_its_whole_width() {
+            use unicode_width::UnicodeWidthStr;
+            let path = format!("~/Downloads/{}", "x".repeat(60));
+            let (before, cursor, after) = crate::ui::helpers::text_window(&path, 3, 40);
+            assert_eq!(before, "~/D");
+            assert_eq!(
+                before.width() + cursor.width() + after.width(),
+                40,
+                "{after}"
+            );
+            let (before, _, after) = crate::ui::helpers::text_window(&path, 70, 40);
+            assert_eq!(before.width() + 1 + after.width(), 40, "{before}");
+        }
+
         #[test]
         fn path_window_sanitizes_control_characters_without_changing_cursor_position() {
             let (before, cursor, after) = crate::ui::helpers::text_window("ab\u{1b}cd", 2, 20);

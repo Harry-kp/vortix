@@ -532,14 +532,14 @@ pub(crate) fn text_window(path: &str, cursor: usize, max_width: usize) -> (Strin
         .map_or('█', display_character);
     let cursor_text = cursor_character.to_string();
     let remaining = max_width.saturating_sub(cursor_text.width());
-    let (left_budget, right_budget) = if cursor == characters.len() {
-        (remaining, 0)
-    } else if cursor == 0 {
-        (0, remaining)
-    } else {
-        (remaining.div_ceil(2), remaining / 2)
-    };
     let after_start = cursor + usize::from(cursor < characters.len());
+    let width_of = |part: &[char]| part.iter().map(|c| c.width().unwrap_or(1)).sum::<usize>();
+    // Each side gets half, and whatever the other side does not need.
+    let left_budget = width_of(&characters[..cursor])
+        .min(remaining.div_ceil(2))
+        .max(remaining.saturating_sub(width_of(&characters[after_start..])))
+        .min(remaining);
+    let right_budget = remaining - left_budget;
     (
         truncate_start_to_width(
             &characters[..cursor].iter().collect::<String>(),
