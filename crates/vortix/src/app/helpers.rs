@@ -425,6 +425,8 @@ mod tests {
         assert_eq!(super::classify_log_message("WARN: x").0, "APP");
         assert_eq!(super::classify_log_message("ERR: x").0, "APP");
         assert_eq!(super::classify_log_message("NET: x").0, "NET");
+        let ready = super::classify_log_message(crate::app::connection::CONTROL_READY_MESSAGE);
+        assert_eq!((ready.0, ready.2), ("APP", super::LogLevel::Info));
     }
 
     #[test]
