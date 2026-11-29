@@ -303,6 +303,12 @@ fn tagged_if_it_fits(value: &str, tag: &str, inner_width: usize) -> String {
 
 /// Value color is derived from the sigil so each row reads as one unit.
 fn audit_row(label: &str, value: &str, sigil: Sigil, inner_width: usize) -> Line<'static> {
+    // A success mark belongs to a value, never to one still being looked up.
+    let (value, sigil) = match (constants::is_pending(value), sigil) {
+        (true, Sigil::OkMuted) => ("checking…", Sigil::NotApplicable),
+        (true, sigil) => ("checking…", sigil),
+        (false, sigil) => (value, sigil),
+    };
     let label_col = if label_width(inner_width) == LABEL_COLUMN_WIDTH {
         format!("{label:<10}: ")
     } else {
@@ -1125,19 +1131,14 @@ fn build_exposed_audit(app: &App, inner_width: u16) -> Vec<Line<'static>> {
     // (no tunnel masking anything). Showing both rows side-by-side
     // with the same IP IS the alarm visualization: "your exit IP IS
     // your real IP".
-    let exposed_ip = if constants::is_pending(&app.runtime.public_ip) {
-        "checking…".to_string()
-    } else {
-        app.runtime.public_ip.clone()
-    };
     // "No tunnel" is Vortix's own bookkeeping, and the kernel can disagree: a
     // VPN started outside Vortix still carries the egress, which made this
     // panel present that VPN's exit address as the reader's real IP. The
     // equality is only an alarm when it is genuinely unmasked traffic.
     let exposed_ip = if app.default_route_is_tunnel() {
-        "checking…".to_string()
+        String::new()
     } else {
-        exposed_ip
+        app.runtime.public_ip.clone()
     };
 
     let v6_ip = app
@@ -1534,6 +1535,32 @@ mod tests {
             .content
             .trim()
             .to_string()
+    }
+
+    /// A value still being looked up reads `checking…` and never carries a
+    /// success mark, in every verdict.
+    #[test]
+    fn a_pending_value_reads_checking_without_a_tick() {
+        let detecting = constants::MSG_DETECTING.to_string();
+        let mut s = baseline_protected_state(40);
+        s.public_ip.clone_from(&detecting);
+        s.ip_status = IpStatus::Pending;
+        s.dns_server.clone_from(&detecting);
+        s.dns_provider = None;
+        let lines = build_partial_audit(&s);
+        for label in ["Exit IP", "DNS"] {
+            assert!(row_named(&lines, label).contains("checking…"), "{label}");
+            assert_ne!(sigil_of(&lines, label), "✓", "{label}");
+        }
+
+        let mut app = App::new_test();
+        app.runtime.public_ip.clone_from(&detecting);
+        app.runtime.dns_server = detecting;
+        let lines = build_exposed_audit(&app, 40);
+        for label in ["Real IP", "DNS"] {
+            assert!(row_named(&lines, label).contains("checking…"), "{label}");
+            assert_ne!(sigil_of(&lines, label), "✓", "{label}");
+        }
     }
 
     /// The address the probe last returned is not a statement about now.
