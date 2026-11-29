@@ -193,8 +193,11 @@ pub(crate) fn reading_rows(
     lines
 }
 
-/// A key hint in a panel's bottom border.
-pub(crate) fn border_hint(text: &'static str) -> Line<'static> {
+/// A key hint in the bottom border of a panel `width` wide; none where it would be cut.
+pub(crate) fn border_hint(text: &'static str, width: u16) -> Line<'static> {
+    if text.width() + 2 > usize::from(width) {
+        return Line::default();
+    }
     Line::from(Span::styled(
         text,
         Style::default().fg(theme::current().key_hint_desc),

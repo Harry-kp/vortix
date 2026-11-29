@@ -666,7 +666,10 @@ pub(super) fn render(frame: &mut Frame, app: &App, area: Rect) {
         .padding(Padding::horizontal(1))
         .title(" Security Guard ");
     if verdict != Verdict::Protected {
-        block = block.title_bottom(crate::ui::helpers::border_hint(constants::FLIP_WHY_HINT));
+        block = block.title_bottom(crate::ui::helpers::border_hint(
+            constants::FLIP_WHY_HINT,
+            area.width,
+        ));
     }
 
     let inner = block.inner(area);
@@ -1280,7 +1283,10 @@ fn render_back(frame: &mut Frame, app: &App, area: Rect, border_style: Style) {
         .border_style(border_style)
         .padding(Padding::horizontal(1))
         .title(constants::TITLE_FLIP_EVIDENCE)
-        .title_bottom(crate::ui::helpers::border_hint(constants::FLIP_BACK_HINT));
+        .title_bottom(crate::ui::helpers::border_hint(
+            constants::FLIP_BACK_HINT,
+            area.width,
+        ));
 
     let inner = block.inner(area);
     frame.render_widget(block, area);

@@ -51,7 +51,10 @@ pub(super) fn render(frame: &mut Frame, app: &App, area: Rect) {
         .title(" Connection Details ");
     // The back lists routes and peers once the focused profile has a tunnel.
     if focused_snap.is_some() {
-        block = block.title_bottom(helpers::border_hint(constants::FLIP_ROUTES_HINT));
+        block = block.title_bottom(helpers::border_hint(
+            constants::FLIP_ROUTES_HINT,
+            area.width,
+        ));
     }
 
     let inner = block.inner(area);
@@ -764,7 +767,7 @@ fn render_back(
             &title,
             usize::from(area.width.saturating_sub(2)),
         ))
-        .title_bottom(helpers::border_hint(constants::FLIP_BACK_HINT));
+        .title_bottom(helpers::border_hint(constants::FLIP_BACK_HINT, area.width));
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let width = usize::from(inner.width);
@@ -806,7 +809,7 @@ fn render_back(
     app.routes_max_scroll.set(max);
     // A list longer than the panel says how to scroll it, on the bottom border.
     if max > 0 && area.width > 16 {
-        let hint = helpers::border_hint(" j/k scroll ");
+        let hint = helpers::border_hint(" j/k scroll ", area.width);
         let at = Rect::new(area.x + 1, area.bottom().saturating_sub(1), 12, 1);
         frame.render_widget(hint, at);
     }
@@ -1027,6 +1030,28 @@ mod tests {
             assert!(out.contains(expected), "{out}");
             assert!(!out.contains(forbidden), "{out}");
         }
+    }
+
+    /// Details is 18 columns wide in a 60-column terminal: a key hint that
+    /// does not fit its bottom border is left out rather than cut to "] routes".
+    #[test]
+    fn a_border_hint_shows_whole_or_not_at_all() {
+        let mut app = App::new_test();
+        app.runtime
+            .profiles
+            .push(make_profile("corp", PathBuf::from("/tmp/corp.conf")));
+        app.profile_list_state.select(Some(0));
+        app.set_tunnels_for_test(
+            vec![crate::app::connection::test_view(
+                "corp",
+                crate::control::Phase::Up,
+            )],
+            Some(ProfileId::new("corp")),
+        );
+        let wide = render_to_string(&mut app, 30, 10);
+        assert!(wide.contains(constants::FLIP_ROUTES_HINT.trim()), "{wide}");
+        let narrow = render_to_string(&mut app, 18, 10);
+        assert!(!narrow.contains("routes"), "{narrow}");
     }
 
     /// Connection Details is 26 columns wide in an 80-column terminal.
