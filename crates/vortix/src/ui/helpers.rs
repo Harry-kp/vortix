@@ -205,6 +205,20 @@ pub(crate) fn border_hint(text: &'static str, width: u16) -> Line<'static> {
     .right_aligned()
 }
 
+/// A dialog's `[Key] Action` hints, centered in its bottom border `width` wide: the
+/// last hints go first when they do not all fit, and none show if the first does not.
+pub(crate) fn dialog_hints(text: &str, width: u16) -> Line<'static> {
+    let mut hints: Vec<&str> = text.trim().split("  ").collect();
+    let fits = |hints: &[&str]| hints.join("  ").width() + 4 <= usize::from(width);
+    while !fits(&hints) && hints.len() > 1 {
+        hints.pop();
+    }
+    if !fits(&hints) {
+        return Line::default();
+    }
+    Line::from(format!(" {} ", hints.join("  "))).centered()
+}
+
 /// `items` joined with commas, or `none`.
 pub(crate) fn list_or_none<T: ToString>(items: &[T]) -> String {
     if items.is_empty() {

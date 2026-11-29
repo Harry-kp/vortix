@@ -736,6 +736,40 @@ mod overlay_tests {
         }
     }
 
+    /// The sign-in form drops its last key hints whole in a narrow terminal,
+    /// never cutting one, and keeps Enter and Esc.
+    #[test]
+    fn the_sign_in_hints_drop_whole_when_narrow() {
+        let mut app = App::new_test();
+        app.input_mode = InputMode::AuthPrompt {
+            profile_id: crate::profile::ProfileId::new("p"),
+            profile_name: "work".into(),
+            username: crate::app::state::SecretText::default(),
+            username_cursor: 0,
+            password: crate::app::state::SecretText::default(),
+            password_cursor: 0,
+            otp: crate::app::state::SecretText::default(),
+            otp_cursor: 0,
+            focused_field: crate::app::AuthField::Username,
+            save_credentials: true,
+            connect_after: true,
+            static_challenge_prompt: None,
+            reveal_secrets: false,
+        };
+        for width in 40..=80 {
+            let screen = render_to_string(width, 24, |frame, _| render_overlays(frame, &mut app));
+            for hint in crate::constants::TITLE_AUTH_FOOTER.trim().split("  ") {
+                let key = hint.split(']').next().unwrap();
+                assert_eq!(
+                    screen.contains(key),
+                    screen.contains(hint),
+                    "{width}: {screen}"
+                );
+            }
+            assert!(screen.contains("[Esc] Cancel"), "{width}: {screen}");
+        }
+    }
+
     /// Every dialog writes its keys as `[Key] Action`.
     #[test]
     fn dialog_key_hints_share_one_style() {

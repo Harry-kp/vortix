@@ -184,7 +184,7 @@ pub mod auth {
             .borders(Borders::ALL)
             .border_style(Style::default().fg(theme::current().accent_primary))
             .title(title)
-            .title_bottom(Line::from(footer).centered());
+            .title_bottom(crate::ui::helpers::dialog_hints(footer, popup_area.width));
 
         let inner = block.inner(popup_area);
         frame.render_widget(block, popup_area);
@@ -436,7 +436,7 @@ pub mod whats_new {
                 title,
                 Style::default().fg(border).add_modifier(Modifier::BOLD),
             ))
-            .title_bottom(Line::from(keys).centered());
+            .title_bottom(crate::ui::helpers::dialog_hints(keys, area.width));
         frame.render_widget(
             Paragraph::new(lines(from, crate::constants::APP_VERSION))
                 .block(block)
@@ -581,7 +581,10 @@ pub mod config_viewer {
             .borders(Borders::ALL)
             .border_style(Style::default().fg(theme::current().border_focused))
             .title(title)
-            .title_bottom(Line::from(" [Esc] Close  [↑/↓] Scroll ").centered());
+            .title_bottom(crate::ui::helpers::dialog_hints(
+                " [Esc] Close  [↑/↓] Scroll ",
+                area.width,
+            ));
 
         let inner = block.inner(area);
         frame.render_widget(block, area);
@@ -1718,7 +1721,10 @@ pub mod import {
             .borders(Borders::ALL)
             .border_style(Style::default().fg(theme::current().accent_primary))
             .title(constants::TITLE_IMPORT_PROFILE)
-            .title_bottom(Line::from(constants::TITLE_IMPORT_FOOTER).centered());
+            .title_bottom(crate::ui::helpers::dialog_hints(
+                constants::TITLE_IMPORT_FOOTER,
+                popup_area.width,
+            ));
 
         let inner = block.inner(popup_area);
         frame.render_widget(block, popup_area);
@@ -1890,7 +1896,10 @@ pub mod rename {
                     .fg(theme::current().accent_primary)
                     .add_modifier(Modifier::BOLD),
             ))
-            .title_bottom(Line::from(" [Enter] Rename  [Esc] Cancel ").centered());
+            .title_bottom(crate::ui::helpers::dialog_hints(
+                " [Enter] Rename  [Esc] Cancel ",
+                width,
+            ));
 
         let inner = block.inner(overlay);
         frame.render_widget(block, overlay);
@@ -2091,7 +2100,10 @@ pub mod toast {
                         .bg(bg_color)
                         .add_modifier(Modifier::BOLD),
                 ))
-                .title_bottom(Line::from(" [Esc] Dismiss ").centered());
+                .title_bottom(crate::ui::helpers::dialog_hints(
+                    " [Esc] Dismiss ",
+                    toast_area.width,
+                ));
 
             let inner_area = block.inner(toast_area);
             frame.render_widget(block, toast_area);

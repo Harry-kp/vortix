@@ -226,9 +226,9 @@ pub const TITLE_AUTH_PROMPT: &str = " VPN Authentication ";
 /// Title for the authentication overlay (manage/edit flow).
 pub const TITLE_AUTH_MANAGE: &str = " Edit Auth Credentials ";
 /// Footer keybindings for the auth overlay (connect flow).
-pub const TITLE_AUTH_FOOTER: &str = " [Tab] Switch  [^R] Show  [Enter] Connect  [Esc] Cancel ";
+pub const TITLE_AUTH_FOOTER: &str = " [Enter] Connect  [Esc] Cancel  [Tab] Switch  [^R] Show ";
 /// Footer keybindings for the auth overlay (manage/edit flow).
-pub const TITLE_AUTH_MANAGE_FOOTER: &str = " [Tab] Switch  [^R] Show  [Enter] Save  [Esc] Cancel ";
+pub const TITLE_AUTH_MANAGE_FOOTER: &str = " [Enter] Save  [Esc] Cancel  [Tab] Switch  [^R] Show ";
 
 // === Import & Download Configuration ===
 
