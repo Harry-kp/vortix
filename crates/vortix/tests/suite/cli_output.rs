@@ -132,3 +132,23 @@ fn autoconnect_off_ignores_case() {
     assert_eq!(code("OFF"), code("off"));
     assert_eq!(code("Off"), code("off"));
 }
+
+#[test]
+fn show_and_list_give_the_same_profile_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = tempfile::tempdir().unwrap();
+    let plain = source.path().join("work.ovpn");
+    std::fs::write(&plain, "client\ndev tun\nremote 192.0.2.1 1194\n").unwrap();
+    assert!(vortix(dir.path(), &["import", plain.to_str().unwrap()])
+        .status
+        .success());
+    let json = |args: &[&str]| -> serde_json::Value {
+        serde_json::from_slice(&vortix(dir.path(), args).stdout).unwrap()
+    };
+    let listed = json(&["--json", "list"])["data"][0]["profile_id"].clone();
+    assert!(listed.is_string(), "{listed}");
+    assert_eq!(
+        json(&["--json", "show", "work"])["data"]["profile_id"],
+        listed
+    );
+}

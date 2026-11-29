@@ -578,6 +578,7 @@ struct ShowData {
     protocol: String,
     location: String,
     config_path: String,
+    profile_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     raw_config: Option<String>,
 }
@@ -618,6 +619,7 @@ pub(super) fn handle_show(profile_name: &str, raw: bool, mode: OutputMode) -> i3
         protocol: format!("{}", profile.protocol),
         location: profile.location.clone(),
         config_path: profile.config_path.to_string_lossy().to_string(),
+        profile_id: profile.id.as_str().to_string(),
         raw_config: raw_content.clone(),
     };
 
