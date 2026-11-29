@@ -108,3 +108,18 @@ fn info_names_a_journal_that_exists() {
         .map(|path| std::fs::canonicalize(path).unwrap());
     assert_eq!(named, Some(std::fs::canonicalize(journal).unwrap()));
 }
+
+#[test]
+fn renaming_a_profile_to_its_own_name_succeeds() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = tempfile::tempdir().unwrap();
+    let plain = source.path().join("work.ovpn");
+    std::fs::write(&plain, "client\ndev tun\nremote 192.0.2.1 1194\n").unwrap();
+    assert!(vortix(dir.path(), &["import", plain.to_str().unwrap()])
+        .status
+        .success());
+    let out = vortix(dir.path(), &["rename", "work", "work"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let listed = vortix(dir.path(), &["list", "--names-only"]);
+    assert_eq!(String::from_utf8_lossy(&listed.stdout), "work\n");
+}

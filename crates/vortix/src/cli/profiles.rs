@@ -801,9 +801,12 @@ pub(super) fn handle_rename(old: &str, new: &str, config_dir: &Path, mode: Outpu
     };
     let profile_id = profiles[idx].id.clone();
 
+    let trimmed = new.trim();
+    if trimmed == old {
+        return print_renamed(old, trimmed, mode);
+    }
     require_profile_inactive(&profiles, old, old, "rename", mode);
 
-    let trimmed = new.trim();
     if let Err(message) = crate::profile::validate_profile_name(trimmed) {
         print_error_and_exit(
             mode,
@@ -814,21 +817,6 @@ pub(super) fn handle_rename(old: &str, new: &str, config_dir: &Path, mode: Outpu
                 hint: None,
             },
             ExitCode::GeneralError,
-        );
-    }
-    // Preserve the established CLI contract: renaming a profile to its
-    // current display name is reported as the same collision as any other
-    // occupied target, even though the storage port treats it as idempotent.
-    if trimmed == old {
-        print_error_and_exit(
-            mode,
-            "rename",
-            CliError {
-                code: "already_exists",
-                message: format!("A profile named '{trimmed}' already exists"),
-                hint: None,
-            },
-            ExitCode::StateConflict,
         );
     }
 
@@ -878,7 +866,10 @@ pub(super) fn handle_rename(old: &str, new: &str, config_dir: &Path, mode: Outpu
             exit,
         );
     }
+    print_renamed(old, trimmed, mode)
+}
 
+fn print_renamed(old: &str, trimmed: &str, mode: OutputMode) -> i32 {
     let data = RenameData {
         old_name: old.into(),
         new_name: trimmed.into(),
