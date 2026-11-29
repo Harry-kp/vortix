@@ -187,3 +187,24 @@ fn a_config_error_names_the_subcommand_that_was_run() {
     assert_eq!(json["ok"], false);
     assert_eq!(json["command"], "list");
 }
+
+#[test]
+fn importing_an_unreadable_path_suggests_sudo() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let source = tempfile::tempdir().unwrap();
+    let locked = source.path().join("locked");
+    std::fs::create_dir(&locked).unwrap();
+    let file = source.path().join("work.ovpn");
+    std::fs::write(&file, "client\nremote 192.0.2.1 1194\n").unwrap();
+    for path in [&locked, &file] {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::File::open(path).is_ok() {
+            return; // root reads it anyway
+        }
+        let out = vortix(dir.path(), &["import", path.to_str().unwrap()]);
+        assert_eq!(out.status.code(), Some(1));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("Re-run with: sudo"), "{stderr}");
+    }
+}

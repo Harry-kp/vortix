@@ -372,7 +372,7 @@ pub(super) fn handle_import(
                         CliError {
                             code: "import_failed",
                             message: format!("Import failed: {e}"),
-                            hint: None,
+                            hint: sudo_hint_if_unreadable(&path),
                         },
                         ExitCode::GeneralError,
                     );
@@ -396,6 +396,14 @@ pub(super) fn handle_import(
             );
         }
     }
+}
+
+/// Root can read it: say so, as for any root-only path.
+fn sudo_hint_if_unreadable(path: &Path) -> Option<String> {
+    (!crate::platform::is_root()
+        && std::fs::File::open(path)
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied))
+    .then(|| format!("Re-run with: {}", crate::cli::output::rerun_with_sudo()))
 }
 
 fn import_profile_via_control(
@@ -523,7 +531,7 @@ fn import_from_directory(
                 CliError {
                     code: "io_error",
                     message: format!("Cannot read directory: {e}"),
-                    hint: None,
+                    hint: sudo_hint_if_unreadable(dir_path),
                 },
                 ExitCode::GeneralError,
             );
