@@ -239,3 +239,12 @@ fn a_sessions_path_that_is_a_file_is_named_and_quiet_hides_it() {
     let quiet = vortix(dir.path(), &["-q", "list"]);
     assert!(quiet.stderr.is_empty(), "{quiet:?}");
 }
+
+#[test]
+fn quiet_hides_the_downgrade_warning() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("state-version"), "999.0.0\n").unwrap();
+    assert!(String::from_utf8_lossy(&vortix(dir.path(), &["list"]).stderr).contains("999.0.0"));
+    let quiet = vortix(dir.path(), &["-q", "list"]);
+    assert!(quiet.stderr.is_empty(), "{quiet:?}");
+}

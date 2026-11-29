@@ -429,7 +429,7 @@ fn main() -> Result<()> {
     };
 
     let history = vortix::whats_new::status(&config_dir, constants::APP_VERSION);
-    if let vortix::whats_new::Status::Downgraded { from } = &history {
+    if let (vortix::whats_new::Status::Downgraded { from }, false) = (&history, args.quiet) {
         eprintln!(
             "warning: Vortix {from} last ran with {}; this is the older {}. If something fails, install {from} again.",
             config_dir.display(),
