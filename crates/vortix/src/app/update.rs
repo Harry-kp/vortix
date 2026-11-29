@@ -672,7 +672,7 @@ impl App {
                 // so its routes say nothing about whether IPv6 stays real.
                 let no_tunnel_routes_v6 = is_connected
                     && !self.control_snapshot.tunnels.iter().any(|tunnel| {
-                        crate::cidr::claims_default_route_v6(&tunnel.routes)
+                        crate::cidr::covers_default(&tunnel.routes, false)
                             || matches!(tunnel.protocol, crate::profile::ProtocolKind::Mesh(_))
                     });
                 let safe_to_cache = self.no_tunnel_on_egress() || no_tunnel_routes_v6;

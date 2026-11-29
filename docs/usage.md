@@ -223,6 +223,8 @@ asked for on the terminal.
 ### Several tunnels at once
 
 - The newest full tunnel owns the default route and DNS; split tunnels carry only their routes.
+  A full tunnel routes all traffic: `0.0.0.0/0`, or pieces that add up to it such as
+  `0.0.0.0/1, 128.0.0.0/1` (likewise for IPv6).
 - Connecting a tunnel that conflicts with a running one (both want all traffic, or both want
   the same networks) asks in the dashboard: `[Y] Switch` stops the old one, `[Esc] Cancel`
   keeps it. The CLI refuses with exit 4; `up --yes` switches.

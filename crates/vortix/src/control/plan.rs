@@ -31,9 +31,7 @@ pub struct LiveTunnel {
 
 impl LiveTunnel {
     fn claims_default(&self, v4: bool) -> bool {
-        self.routes
-            .iter()
-            .any(|cidr| cidr.prefix_len == 0 && cidr.addr.is_ipv4() == v4)
+        crate::cidr::covers_default(&self.routes, v4)
     }
 
     #[must_use]
@@ -355,6 +353,22 @@ pub(crate) mod tests {
         let plan = plan(&input);
         assert_eq!(plan.primary, Some(ProfileId::new("03")));
         assert_eq!(plan.routes[&cidr("0.0.0.0/1")], "utun6");
+        assert_invariants(&input, &plan);
+    }
+
+    /// `AllowedIPs = 0.0.0.0/1, 128.0.0.0/1` routes everything without a
+    /// `/0`; read as a split tunnel, its DNS was suppressed (lookups leaked to
+    /// the LAN resolver) and its server was not pinned outside it.
+    #[test]
+    fn two_halves_make_a_full_tunnel() {
+        let mut halves = live("01", "utun4", "0.0.0.0/1", 1);
+        halves.routes.insert(cidr("128.0.0.0/1"));
+        let server = *halves.server_ips.first().unwrap();
+        let input = input(vec![halves]);
+        let plan = plan(&input);
+        assert_eq!(plan.primary, Some(ProfileId::new("01")));
+        assert_eq!(plan.dns[0].role, DnsTunnelRole::Primary);
+        assert!(plan.host_routes.contains(&server));
         assert_invariants(&input, &plan);
     }
 
