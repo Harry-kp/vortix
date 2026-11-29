@@ -563,7 +563,7 @@ impl App {
                                 let scroll_offset = self.profile_list_state.offset();
                                 let idx = scroll_offset + row_in_view;
                                 if idx < self.runtime.profiles.len() {
-                                    self.profile_list_state.select(Some(idx));
+                                    self.select_profile(idx);
                                 }
                             }
                         }

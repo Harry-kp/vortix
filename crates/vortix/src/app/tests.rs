@@ -1109,6 +1109,36 @@ fn up_from_a_following_log_steps_one_line_from_the_end() {
     assert!(!app.logs_auto_scroll);
 }
 
+/// A number key or a click on another profile shows its routes from the top.
+#[test]
+fn choosing_another_profile_shows_its_routes_from_the_top() {
+    use crossterm::event::{
+        KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+    };
+
+    let mut app = test_app();
+    add_profiles(&mut app, &["vpn-a", "vpn-b", "vpn-c"]);
+    app.profile_list_state.select(Some(0));
+    app.routes_scroll = 5;
+    app.handle_key(KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE));
+    assert_eq!(app.profile_list_state.selected(), Some(1));
+    assert_eq!(app.routes_scroll, 0, "number key");
+
+    app.routes_scroll = 5;
+    app.panel_areas.insert(
+        FocusedPanel::Sidebar,
+        ratatui::layout::Rect::new(0, 0, 20, 10),
+    );
+    app.handle_mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: 3,
+        row: 3,
+        modifiers: KeyModifiers::NONE,
+    });
+    assert_eq!(app.profile_list_state.selected(), Some(2));
+    assert_eq!(app.routes_scroll, 0, "click");
+}
+
 #[test]
 fn test_home_in_logs_scrolls_to_top() {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};

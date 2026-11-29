@@ -154,7 +154,7 @@ impl App {
             }
             Message::QuickConnect(idx) => {
                 if idx < self.runtime.profiles.len() {
-                    self.profile_list_state.select(Some(idx));
+                    self.select_profile(idx);
                     self.toggle_connection(idx);
                 }
             }
