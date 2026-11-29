@@ -442,6 +442,8 @@ fn is_forbidden_privileged_directive(directive: &str) -> bool {
         "client-connect",
         "client-connect-deferred",
         "client-disconnect",
+        "client-crresponse",
+        "dns-updown",
         "learn-address",
         "tls-verify",
         "tls-crypt-v2-verify",
@@ -679,7 +681,13 @@ mod tests {
 
     #[test]
     fn executable_directives_fail_unprivileged_parsing_with_migration_guidance() {
-        for directive in ["up ./up.sh", "--route-up ./route.sh", "plugin evil.so"] {
+        for directive in [
+            "up ./up.sh",
+            "--route-up ./route.sh",
+            "plugin evil.so",
+            "dns-updown /tmp/dns.sh",
+            "client-crresponse ./cr.sh",
+        ] {
             let error = parse_ovpn_conf(&format!("client\n{directive}\n"))
                 .unwrap_err()
                 .to_string();
