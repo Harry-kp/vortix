@@ -116,6 +116,26 @@ fn vpn_ip_line(details: &DetailedConnectionInfo) -> Line<'_> {
     ])
 }
 
+/// The `Exit` row: the egress ISP and its location, each only once known;
+/// the caller fits it to the panel.
+fn exit_line(app: &App, width: usize) -> Line<'static> {
+    use unicode_width::UnicodeWidthStr;
+    let known = |value: &str| (!constants::is_unknown(value)).then(|| value.to_string());
+    let available = width.saturating_sub(10 + 3);
+    let (value, color) = match (known(&app.runtime.isp), known(&app.runtime.location)) {
+        (Some(isp), Some(location)) => {
+            let isp_budget = available * 60 / 100;
+            let isp = helpers::truncate_to_width(&isp, isp_budget);
+            let location =
+                helpers::truncate_to_width(&location, available.saturating_sub(isp.width()));
+            (format!("{isp} ({location})"), theme::current().text_primary)
+        }
+        (Some(one), None) | (None, Some(one)) => (one, theme::current().text_primary),
+        (None, None) => ("checking…".to_string(), theme::current().text_secondary),
+    };
+    helpers::detail_row("Exit    : ", value, color)
+}
+
 /// The `Transfer` row: rx/tx counters and the tunnel MTU.
 fn transfer_line<'a>(details: &'a DetailedConnectionInfo, mtu_str: &'a str) -> Line<'a> {
     Line::from(vec![
@@ -295,26 +315,7 @@ fn render_connected(
     // only on the primary; the Server row above still names the
     // tunnel's endpoint regardless.
     if is_focused_primary {
-        let label_overhead = 10 + 2 + 1;
-        let available = (inner.width as usize).saturating_sub(label_overhead);
-        let isp_budget = (available * 60 / 100).min(available);
-        let loc_budget = available.saturating_sub(isp_budget);
-        text.push(Line::from(vec![
-            Span::styled(
-                "Exit    : ",
-                Style::default().fg(theme::current().text_secondary),
-            ),
-            Span::styled(
-                crate::ui::helpers::truncate_to_width(&app.runtime.isp, isp_budget),
-                Style::default().fg(theme::current().text_primary),
-            ),
-            Span::styled(" (", Style::default().fg(theme::current().text_secondary)),
-            Span::styled(
-                crate::ui::helpers::truncate_to_width(&app.runtime.location, loc_budget),
-                Style::default().fg(theme::current().text_primary),
-            ),
-            Span::styled(")", Style::default().fg(theme::current().text_secondary)),
-        ]));
+        text.push(exit_line(app, inner.width as usize));
     }
 
     let crypto = if is_openvpn {
@@ -1052,6 +1053,44 @@ mod tests {
         assert!(wide.contains(constants::FLIP_ROUTES_HINT.trim()), "{wide}");
         let narrow = render_to_string(&mut app, 18, 10);
         assert!(!narrow.contains("routes"), "{narrow}");
+    }
+
+    /// Until the exit is looked up the row says so, and a part that is not
+    /// known yet leaves no empty brackets behind.
+    #[test]
+    fn the_exit_row_shows_only_what_is_known() {
+        let mut app = App::new_test();
+        app.runtime
+            .profiles
+            .push(make_profile("corp", PathBuf::from("/tmp/corp.conf")));
+        app.profile_list_state.select(Some(0));
+        app.set_tunnels_for_test(
+            vec![crate::app::connection::test_view(
+                "corp",
+                crate::control::Phase::Up,
+            )],
+            Some(ProfileId::new("corp")),
+        );
+        let exit_row = |app: &mut App| {
+            render_to_string(app, 60, 12)
+                .lines()
+                .find(|line| line.contains("Exit"))
+                .unwrap_or_default()
+                .to_string()
+        };
+        app.runtime.isp = constants::MSG_DETECTING.into();
+        app.runtime.location = constants::MSG_DETECTING.into();
+        let row = exit_row(&mut app);
+        assert!(
+            row.contains("checking…") && !row.contains("Detecting"),
+            "{row}"
+        );
+        app.runtime.isp = "M247".into();
+        app.runtime.location = String::new();
+        let row = exit_row(&mut app);
+        assert!(row.contains("M247") && !row.contains('('), "{row}");
+        app.runtime.location = "Frankfurt, DE".into();
+        assert!(exit_row(&mut app).contains("M247 (Frankfurt, DE)"));
     }
 
     /// Connection Details is 26 columns wide in an 80-column terminal.
