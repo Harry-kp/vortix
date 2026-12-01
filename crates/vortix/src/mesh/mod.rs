@@ -588,7 +588,12 @@ impl MeshTunnel {
         custody: &crate::process::CustodianHandshake,
     ) -> Result<(), TunnelError> {
         let driver = self.driver;
-        wait_for(socket, self.remaining()?)?;
+        wait_for(
+            socket,
+            self.remaining()?,
+            custody,
+            &driver.log_path(&profile.id),
+        )?;
         // A fresh daemon may not report that it needs a login, so the key goes
         // with every connect; a registered device logs in by its own key.
         let key_file = settings
@@ -963,11 +968,30 @@ fn up_failure(
     })
 }
 
-fn wait_for(socket: &Path, timeout: Duration) -> Result<(), TunnelError> {
+/// The daemon's control socket appears, unless the daemon exits first: then
+/// the last line of its log says why.
+fn wait_for(
+    socket: &Path,
+    timeout: Duration,
+    custody: &crate::process::CustodianHandshake,
+    log: &Path,
+) -> Result<(), TunnelError> {
     let start = Instant::now();
     while start.elapsed() < timeout {
         if socket.exists() {
             return Ok(());
+        }
+        if matches!(
+            crate::process::custodian::remote_status(&custody.identity),
+            Ok(false) | Err(crate::process::custodian::CustodianError::NotOwned)
+        ) {
+            let text =
+                String::from_utf8_lossy(&std::fs::read(log).unwrap_or_default()).into_owned();
+            let last = text
+                .lines()
+                .rfind(|line| !line.trim().is_empty())
+                .map_or_else(|| format!("see {}", log.display()), str::to_string);
+            return Err(TunnelError::DaemonExited(last));
         }
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -1065,6 +1089,39 @@ mod tests {
         let hidden = absent(&locked.join("identity"));
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert!(crate::platform::is_root() || !hidden);
+    }
+
+    /// A daemon that exits before its socket appears is reported at once,
+    /// with its log's last line, not after the whole connect timeout.
+    #[test]
+    fn a_daemon_that_exits_at_start_is_not_a_timeout() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("netbird.log");
+        std::fs::write(
+            &log,
+            "INFO starting\nFATAL listen udp :51820: address already in use\n\n",
+        )
+        .unwrap();
+        let identity =
+            crate::process::ManagedProcessId::generate(ProfileId::generate().unwrap()).unwrap();
+        let gone = crate::process::CustodianHandshake {
+            identity,
+            pid: u32::MAX,
+            operation_id: None,
+        };
+        let start = Instant::now();
+        let error = wait_for(
+            &dir.path().join("sock"),
+            Duration::from_secs(5),
+            &gone,
+            &log,
+        )
+        .unwrap_err();
+        assert!(start.elapsed() < Duration::from_secs(1));
+        assert!(
+            matches!(&error, TunnelError::DaemonExited(why) if why.ends_with("address already in use")),
+            "{error}"
+        );
     }
 
     #[test]

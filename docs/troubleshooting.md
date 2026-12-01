@@ -163,6 +163,9 @@ Each network's daemon log is `/var/lib/vortix/netbird/<id>/netbird.log` (root on
   usually an organization's device management, makes every NetBird client use its server,
   Vortix's too. Only that server's network connects there; use the other network on another
   device.
+- `daemon exited unexpectedly: …`: NetBird's daemon stopped before it started; the text is
+  the last line of its log (the Logs panel's tunnel view shows the rest). A busy WireGuard
+  port (51820) or another VPN holding the interface are common causes.
 
 ## DNS
 
