@@ -337,7 +337,10 @@ pub fn importable_profile_paths(
     let mut paths = std::fs::read_dir(dir_path)?
         .filter_map(Result::ok)
         .map(|entry| entry.path())
-        .filter(|path| path.is_file() && has_profile_extension(path))
+        .filter(|path| {
+            let extension = path.extension().unwrap_or_default().to_ascii_lowercase();
+            path.is_file() && has_profile_extension(&path.with_extension(extension))
+        })
         .collect::<Vec<_>>();
     paths.sort();
     Ok(paths)

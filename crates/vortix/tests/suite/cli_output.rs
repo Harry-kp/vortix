@@ -68,13 +68,12 @@ fn a_profile_name_with_a_line_break_is_refused() {
 }
 
 #[test]
-fn a_folder_imports_in_name_order() {
+fn a_folder_imports_every_profile_in_name_order() {
     let dir = tempfile::tempdir().unwrap();
     let source = tempfile::tempdir().unwrap();
-    let names = ["e", "b", "d", "a", "c", "f"];
-    for name in names {
+    for file in ["e.ovpn", "b.ovpn", "d.ovpn", "a.ovpn", "c.ovpn", "f.OVPN"] {
         let body = "client\ndev tun\nproto udp\nremote 192.0.2.1 1194\n";
-        std::fs::write(source.path().join(format!("{name}.ovpn")), body).unwrap();
+        std::fs::write(source.path().join(file), body).unwrap();
     }
     let out = vortix(dir.path(), &["import", source.path().to_str().unwrap()]);
     assert!(out.status.success(), "{out:?}");
