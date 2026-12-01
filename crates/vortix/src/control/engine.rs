@@ -80,6 +80,8 @@ pub(super) struct Engine {
     entries: BTreeMap<ProfileId, Entry>,
     live: BTreeMap<ProfileId, Live>,
     up_at: BTreeMap<ProfileId, Instant>,
+    /// Profile names by when they last stopped; a scan begun earlier may still see them.
+    stopped_at: BTreeMap<String, Instant>,
     cancel: BTreeMap<ProfileId, TunnelCancellation>,
     errors: BTreeMap<ProfileId, String>,
     actions: BTreeMap<ProfileId, String>,
@@ -200,6 +202,7 @@ impl Engine {
             entries,
             live: BTreeMap::new(),
             up_at: BTreeMap::new(),
+            stopped_at: BTreeMap::new(),
             cancel: BTreeMap::new(),
             errors: BTreeMap::new(),
             actions: BTreeMap::new(),
@@ -755,9 +758,14 @@ impl Engine {
                         .state
                         .tunnels()
                         .any(|tunnel| tunnel.spec.name == session.name)
+                        && self
+                            .stopped_at
+                            .get(&session.name)
+                            .is_none_or(|at| *at < started)
                 })
                 .map(|session| session.name.clone())
                 .collect();
+            self.stopped_at.retain(|_, at| *at >= started);
             self.observe_wireguard_health(&result.sessions);
         }
         let mut result = result;
@@ -936,6 +944,7 @@ impl Engine {
     fn finish_stop(&mut self, profile_id: &ProfileId) {
         self.up_at.remove(profile_id);
         let name = self.name(profile_id);
+        self.stopped_at.insert(name.clone(), Instant::now());
         let restart = self.state.stopped(profile_id);
         self.hook(HookEvent::Disconnected, profile_id);
         if restart.is_some() {
@@ -1718,6 +1727,7 @@ mod tests {
             state: State::new(KillSwitchMode::Auto),
             live: BTreeMap::new(),
             up_at: BTreeMap::new(),
+            stopped_at: BTreeMap::new(),
             cancel: BTreeMap::new(),
             errors: BTreeMap::new(),
             actions: BTreeMap::new(),
@@ -2083,6 +2093,31 @@ mod tests {
             engine.outcomes.get(&7)
         );
         assert!(engine.state.get(&ProfileId::new("b")).is_none());
+    }
+
+    /// A scan begun before a teardown finished still sees the tunnel; it must
+    /// not mark it as started outside Vortix and refuse the reconnect.
+    #[test]
+    fn a_scan_older_than_a_stop_does_not_block_the_reconnect() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut engine, _rx) = test_engine(dir.path(), vec![ovpn(dir.path(), "a", 5)]);
+        up(&mut engine, "a", 1);
+        let started = Instant::now();
+        let id = ProfileId::new("a");
+        engine.stop(&id);
+        assert!(engine.state.get(&id).is_none());
+        let seen = || ScannerResult {
+            sessions: vec![ActiveSession {
+                name: "a".into(),
+                ..ActiveSession::default()
+            }],
+            tunnel_observation_complete: true,
+            ..ScannerResult::default()
+        };
+        engine.scanned(seen(), started);
+        assert!(engine.external.is_empty(), "{:?}", engine.external);
+        engine.scanned(seen(), Instant::now());
+        assert_eq!(engine.external, vec!["a".to_string()]);
     }
 
     /// The routes move to the new tunnel before the old one's teardown starts:
