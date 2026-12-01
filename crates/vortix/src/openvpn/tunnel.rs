@@ -429,7 +429,7 @@ impl OvpnTunnel {
             TunnelError::Subprocess(format!("parse OpenVPN DNS intent: {error}"))
         })?;
         let log_path = self.runtime_log_path(profile);
-        let log = match std::fs::read_to_string(&log_path) {
+        let log = match read_log(&log_path) {
             Ok(log) => log,
             Err(error) => {
                 return Ok(OvpnDnsEvidence::Unavailable {
@@ -456,7 +456,7 @@ impl OvpnTunnel {
             TunnelError::Subprocess(format!("parse OpenVPN runtime intent: {error}"))
         })?;
         let log_path = self.runtime_log_path(profile);
-        let log = std::fs::read_to_string(&log_path).map_err(|error| {
+        let log = read_log(&log_path).map_err(|error| {
             TunnelError::Subprocess(format!(
                 "read OpenVPN runtime evidence from {}: {error}",
                 log_path.display()
@@ -617,7 +617,7 @@ fn poll_log_until_ready(
                     ))
                     .is_ok_and(|o| o.success());
                     if !alive {
-                        let log = std::fs::read_to_string(log_path).unwrap_or_default();
+                        let log = read_log(log_path).unwrap_or_default();
                         let last_lines = tail_lines(&log, OVPN_ERROR_LOG_TAIL_LINES);
                         return Err(TunnelError::DaemonExited(format!(
                             "OpenVPN daemon exited:\n{last_lines}"
@@ -625,15 +625,14 @@ fn poll_log_until_ready(
                     }
                 }
             } else if start.elapsed() > Duration::from_secs(OVPN_PID_FILE_TIMEOUT_SECS) {
-                let log = std::fs::read_to_string(log_path)
-                    .unwrap_or_else(|_| "No log output".to_string());
+                let log = read_log(log_path).unwrap_or_else(|_| "No log output".to_string());
                 return Err(TunnelError::DaemonExited(format!(
                     "OpenVPN: no PID file. Log:\n{log}"
                 )));
             }
         }
 
-        if let Ok(log_content) = std::fs::read_to_string(log_path) {
+        if let Ok(log_content) = read_log(log_path) {
             if log_content.contains(OVPN_LOG_SUCCESS) {
                 let pid = std::fs::read_to_string(pid_path)
                     .ok()
@@ -744,6 +743,11 @@ fn privileged_openvpn_command(program: &Path, args: Vec<String>) -> CommandSpec 
     // consumes provider/loader configuration from its caller.
     command.env_clear = true;
     command
+}
+
+/// The daemon's log: it holds whatever bytes `OpenVPN` was given, not only UTF-8.
+fn read_log(path: &Path) -> std::io::Result<String> {
+    Ok(String::from_utf8_lossy(&std::fs::read(path)?).into_owned())
 }
 
 fn tail_lines(content: &str, n: usize) -> String {
@@ -1555,6 +1559,30 @@ mod tests {
                 "{directive}: {error}"
             );
         }
+    }
+
+    /// `OpenVPN` logs bytes it got from the server or the system as they came;
+    /// one that is not UTF-8 must not hide the success line or the pushed DNS.
+    #[test]
+    fn a_log_line_that_is_not_utf8_does_not_hide_the_connect() {
+        let temp = tempfile::tempdir().unwrap();
+        let (log, pid) = (temp.path().join("corp.log"), temp.path().join("corp.pid"));
+        std::fs::write(&pid, std::process::id().to_string()).unwrap();
+        let mut bytes = b"VERIFY OK: depth=0, CN=M\xfcller\n".to_vec();
+        bytes.extend_from_slice(
+            b"PUSH: Received control message: 'PUSH_REPLY,dhcp-option DNS 10.8.0.1'\n",
+        );
+        bytes.extend_from_slice(b"Opened utun device utun7\nInitialization Sequence Completed\n");
+        std::fs::write(&log, &bytes).unwrap();
+        let (_, iface) = poll_log_until_ready(&log, &pid, Duration::from_secs(1), None).unwrap();
+        assert_eq!(iface.as_deref(), Some("utun7"));
+        assert!(!matches!(
+            pushed_dns_evidence(
+                &crate::openvpn::parser::OvpnParsedProfile::default(),
+                &read_log(&log).unwrap()
+            ),
+            OvpnDnsEvidence::Unavailable { .. }
+        ));
     }
 
     #[test]
