@@ -131,7 +131,7 @@ macOS is the primary development platform; Linux is tested on every change and l
 
 Source builds need Rust 1.85 or newer. Linux 5.6 or newer is recommended for in-kernel WireGuard.
 
-Vortix runs as root only to change tunnels, routes, DNS and the firewall, never runs commands from a profile, and has no server of its own. What it does with privilege and data is in [SECURITY.md](https://github.com/Harry-kp/vortix/blob/main/SECURITY.md).
+Vortix runs as root only to change tunnels, routes, DNS and the firewall, never runs commands or writes files a profile asks for, and has no server of its own. What it does with privilege and data is in [SECURITY.md](https://github.com/Harry-kp/vortix/blob/main/SECURITY.md).
 
 ## Documentation
 
