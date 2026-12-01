@@ -70,6 +70,9 @@ route -n get 10.250.0.1        # macOS
 ip route get 10.250.0.1        # Linux
 ```
 
+**"Unsupported file type" or "The file is not text".** Import takes `.conf`, `.ovpn` and
+`.netbird` text files. A provider's `.zip` of profiles: unzip it and import the folder.
+
 **A profile name is refused.** WireGuard names become interface names: 1–15 characters of
 letters, numbers, `_`, `.` or `-`. Rename the file (`work.conf`) and import it again.
 

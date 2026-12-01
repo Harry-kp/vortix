@@ -47,6 +47,24 @@ pub(crate) struct PreparedProfileImport {
     raw_body: Zeroizing<Box<[u8]>>,
 }
 
+/// Why a file with this extension cannot be a profile.
+fn unsupported_file_type(extension: &str) -> String {
+    let file_type = if extension.is_empty() {
+        "no extension".to_string()
+    } else {
+        format!(".{extension}")
+    };
+    let unzip = if extension == "zip" {
+        "; unzip it and import the folder"
+    } else {
+        ""
+    };
+    format!(
+        "Unsupported file type: {file_type} (expected .conf, .ovpn or {}){unzip}",
+        crate::mesh::MeshDriver::extensions()
+    )
+}
+
 pub(crate) fn prepare_profile_import(
     path: &Path,
     profiles_dir: &Path,
@@ -84,37 +102,29 @@ pub(crate) fn prepare_profile_import(
         .unwrap_or("")
         .to_lowercase();
 
-    // Read the file content first (needed for content-based detection)
+    let mesh = crate::mesh::MeshDriver::from_extension(&extension);
+    if !matches!(extension.as_str(), "conf" | "ovpn") && mesh.is_none() {
+        return Err(unsupported_file_type(&extension));
+    }
+
     let mut content = fs::read_to_string(path).map_err(|e| {
-        logger::log(
-            LogLevel::Error,
-            "IMPORT",
-            format!("Failed to read file: {e}"),
-        );
-        format!("Failed to read file: {e}")
+        let message = if e.kind() == std::io::ErrorKind::InvalidData {
+            "The file is not text, so it is not a VPN profile".to_string()
+        } else {
+            format!("Failed to read file: {e}")
+        };
+        logger::log(LogLevel::Error, "IMPORT", message.as_str());
+        message
     })?;
     // Windows editors add a byte-order mark that wg-quick does not skip.
     if content.starts_with('\u{feff}') {
         content.drain(..'\u{feff}'.len_utf8());
     }
 
-    let protocol = match extension.as_str() {
-        "ovpn" => ProtocolKind::OpenVpn,
-        "conf" => crate::profile::detect_conf_protocol(&content)?,
-        other => {
-            let Some(driver) = crate::mesh::MeshDriver::from_extension(other) else {
-                logger::log(
-                    LogLevel::Error,
-                    "IMPORT",
-                    format!("Unsupported file type: .{extension}"),
-                );
-                return Err(format!(
-                    "Unsupported file type: .{extension} (expected .conf, .ovpn or {})",
-                    crate::mesh::MeshDriver::extensions()
-                ));
-            };
-            ProtocolKind::Mesh(driver)
-        }
+    let protocol = match (extension.as_str(), mesh) {
+        (_, Some(driver)) => ProtocolKind::Mesh(driver),
+        ("ovpn", None) => ProtocolKind::OpenVpn,
+        _ => crate::profile::detect_conf_protocol(&content)?,
     };
 
     if protocol == ProtocolKind::WireGuard {
@@ -755,6 +765,24 @@ proto udp
         let result = import_profile(&path);
         assert!(result.is_err());
         assert!(result.unwrap_err().contains("Unsupported file type"));
+    }
+
+    #[test]
+    fn importing_a_zip_or_binary_file_says_what_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let binary = [0x50, 0x4b, 0x03, 0x04, 0xff, 0xfe, 0x00, 0x9c];
+        let zip = dir.path().join("mullvad.zip");
+        std::fs::write(&zip, binary).unwrap();
+        let error = import_profile(&zip).unwrap_err();
+        assert!(
+            error.contains(".zip") && error.contains("unzip it"),
+            "{error}"
+        );
+
+        let conf = dir.path().join("blob.conf");
+        std::fs::write(&conf, binary).unwrap();
+        let error = import_profile(&conf).unwrap_err();
+        assert!(error.contains("not text"), "{error}");
     }
 
     #[test]
