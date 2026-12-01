@@ -667,15 +667,15 @@ pub fn migrate_data(old_dir: &Path, new_dir: &Path) -> std::io::Result<()> {
             }
             // Empty dir at destination -- remove it so rename can work,
             // or merge contents via copy if rename fails
-            eprintln!("  Merging {item} (destination dir exists but is empty)...");
+            eprintln!("  Merging {item} (destination dir exists but is empty)…");
             let _ = std::fs::remove_dir(&dst);
         } else {
-            eprintln!("  Moving {item}...");
+            eprintln!("  Moving {item}…");
         }
 
         // Try rename (atomic move); fall back to copy for cross-filesystem
         if let Err(rename_err) = std::fs::rename(&src, &dst) {
-            eprintln!("  Rename failed ({rename_err}), copying instead...");
+            eprintln!("  Rename failed ({rename_err}), copying instead…");
             if src.is_dir() {
                 copy_dir_recursive(&src, &dst)?;
                 if let Err(e) = std::fs::remove_dir_all(&src) {

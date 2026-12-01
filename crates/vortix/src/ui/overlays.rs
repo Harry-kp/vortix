@@ -831,7 +831,7 @@ pub mod config_viewer {
             if chars.len() > 12 {
                 let head: String = chars[..4].iter().collect();
                 let tail: String = chars[chars.len() - 4..].iter().collect();
-                format!("{head}...{tail} (masked)")
+                format!("{head}…{tail} (masked)")
             } else {
                 "••••••••••••".to_string()
             }
@@ -2007,7 +2007,7 @@ pub mod search {
 
         if query.is_empty() {
             spans.push(Span::styled(
-                "type to filter...",
+                "type to filter…",
                 Style::default().fg(theme::current().inactive),
             ));
         }

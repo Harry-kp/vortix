@@ -814,7 +814,7 @@ fn handle_update(mode: OutputMode) {
         );
     }
     if matches!(mode, OutputMode::Human) {
-        println!("Updating vortix...");
+        println!("Updating vortix…");
     }
 
     let result = crate::process::run(crate::process::CommandSpec::oneshot(

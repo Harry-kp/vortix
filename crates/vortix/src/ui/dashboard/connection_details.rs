@@ -1065,7 +1065,7 @@ mod tests {
         app.profile_list_state.select(Some(0));
         let out = render_to_string(&mut app, 26, 10);
         assert!(out.contains("…inline.ovpn"), "{out}");
-        assert!(out.contains("01-openvp..."), "{out}");
+        assert!(out.contains("01-openvpn-…"), "{out}");
     }
 
     /// Connection Details is 26 columns wide in an 80-column terminal.
@@ -1083,7 +1083,7 @@ mod tests {
             .lines()
             .find(|line| line.contains("ISP"))
             .expect("ISP row");
-        assert!(isp.contains("..."), "{out}");
+        assert!(isp.contains("…"), "{out}");
     }
 
     #[test]

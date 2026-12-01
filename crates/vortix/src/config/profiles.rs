@@ -435,7 +435,7 @@ fn derive_location_from_name(name: &str) -> String {
 /// Load all profiles from the profiles directory
 #[must_use]
 pub fn load_profiles() -> Vec<VpnProfile> {
-    logger::log(LogLevel::Debug, "PROFILE", "Loading profiles from disk...");
+    logger::log(LogLevel::Debug, "PROFILE", "Loading profiles from disk…");
 
     let Ok(profiles_dir) = get_profiles_dir() else {
         logger::log(

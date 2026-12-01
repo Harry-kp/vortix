@@ -316,7 +316,7 @@ pub(super) fn handle_import(
     match resolve_target(file) {
         Ok(ImportTarget::Url(url)) => {
             if matches!(mode, OutputMode::Human) {
-                println!("Downloading...");
+                println!("Downloading…");
             }
             match crate::config::import::download_profile(&url) {
                 Ok(downloaded_path) => {

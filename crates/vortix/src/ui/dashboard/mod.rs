@@ -607,7 +607,7 @@ mod overlay_tests {
         for shown in [
             "Waiting for you",
             "https://spider.example.com/oauth2",
-            "...",
+            "…",
             "enter the code AB12",
             "[C] Copy link",
             "[Esc] Hide",
@@ -874,7 +874,7 @@ mod overlay_tests {
             .collect(),
         );
         let output = render(&mut app);
-        assert!(output.contains("..."), "{output}");
+        assert!(output.contains("…"), "{output}");
         assert!(output.contains("+3 more"), "{output}");
         assert!(output.contains("[Y] Switch"), "{output}");
         assert!(output.contains("[N] Cancel"), "{output}");

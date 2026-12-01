@@ -322,7 +322,7 @@ fn fetch_ip_and_isp(
     // never race separate pieces of egress identity into the UI.
     let _ = tx.send(TelemetryUpdate::Log(
         LogLevel::Debug,
-        "Checking the current public IP...".to_string(),
+        "Checking the current public IP…".to_string(),
     ));
 
     // Query an IP-only endpoint on every poll. Geolocation providers have

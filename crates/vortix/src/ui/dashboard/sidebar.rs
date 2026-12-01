@@ -485,7 +485,7 @@ mod tests {
         let mut app = App::new_test();
         app.runtime.profiles = vec![make_profile("01-openvpn-udp-full")];
         let out = render_to_string(&mut app, 26, 6);
-        assert!(out.contains("01-openvpn-..."), "got:\n{out}");
+        assert!(out.contains("01-openvpn-ud…"), "got:\n{out}");
     }
 
     #[test]

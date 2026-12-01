@@ -47,7 +47,7 @@ struct ReportInfo {
 
 /// Run the bug report flow: collect, preview, prompt, submit.
 pub fn run(config_dir: &Path, config_source: &str) {
-    println!("\nCollecting system information...\n");
+    println!("\nCollecting system information…\n");
 
     let info = collect_report(config_dir, config_source);
 
@@ -110,9 +110,9 @@ pub fn run(config_dir: &Path, config_source: &str) {
         match choice.trim().to_lowercase().as_str() {
             "o" if !is_ssh => {
                 let url = build_github_url(&body);
-                println!("\n  Opening browser...");
+                println!("\n  Opening browser…");
                 if open::that(&url).is_err() {
-                    eprintln!("  Failed to open browser. Copying to clipboard instead...");
+                    eprintln!("  Failed to open browser. Copying to clipboard instead…");
                     if !copy_to_clipboard(&body) {
                         print_fallback(&body);
                     }

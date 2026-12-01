@@ -266,7 +266,7 @@ impl App {
 
         // Initialize logs with boot sequence
         app.log(&format!(
-            "INIT: {} v{} starting...",
+            "INIT: {} v{} starting…",
             constants::APP_NAME,
             constants::APP_VERSION
         ));

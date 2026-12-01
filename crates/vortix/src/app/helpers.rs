@@ -305,7 +305,7 @@ impl App {
     /// Copy the current public IPv4 address to clipboard.
     pub(crate) fn copy_ip_to_clipboard(&mut self) {
         let ip_str = self.runtime.public_ip.clone();
-        // Only an address: never a placeholder such as "Detecting...".
+        // Only an address: never a placeholder such as "Detecting…".
         if ip_str.parse::<std::net::IpAddr>().is_err() {
             self.show_toast("No valid IPv4 available yet".to_string(), ToastType::Error);
             return;
@@ -338,7 +338,7 @@ impl App {
     }
 
     /// The link under `at` in a drawn frame: an `https://` run of characters,
-    /// without trailing punctuation. A link shown shortened (`...`) is the
+    /// without trailing punctuation. A link shown shortened (`…`) is the
     /// whole link it stands for; one that runs into the panel's edge may wrap,
     /// so it is not guessed at.
     pub(crate) fn link_at(
@@ -367,7 +367,7 @@ impl App {
         if column >= end {
             return None;
         }
-        if let Some(shown) = run.strip_suffix("...") {
+        if let Some(shown) = run.strip_suffix("…") {
             return match &self.input_mode {
                 InputMode::Action { text, .. } => crate::ui::overlays::action::link(text)
                     .filter(|full| full.starts_with(shown))

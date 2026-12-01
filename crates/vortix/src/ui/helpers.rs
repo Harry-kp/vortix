@@ -329,12 +329,7 @@ pub(crate) fn truncate_to_width(text: &str, max_width: usize) -> String {
     if max_width == 0 {
         return String::new();
     }
-    // A cell too narrow for "..." keeps a prefix: "wg…" says more than "...".
-    let (content_width, ellipsis) = if max_width <= 3 {
-        (max_width - 1, "…")
-    } else {
-        (max_width - 3, "...")
-    };
+    let content_width = max_width - 1;
     let mut width = 0;
     let mut truncated = String::new();
     for character in sanitized.chars() {
@@ -345,7 +340,7 @@ pub(crate) fn truncate_to_width(text: &str, max_width: usize) -> String {
         truncated.push(character);
         width += character_width;
     }
-    truncated.push_str(ellipsis);
+    truncated.push('…');
     truncated
 }
 
@@ -638,9 +633,9 @@ mod tests {
         ]);
         let fitted = fit_line(line, 22);
         assert_eq!(fitted.width(), 22);
-        assert_eq!(fitted.to_string(), "Stats   : PID 12345...");
+        assert_eq!(fitted.to_string(), "Stats   : PID 12345 |…");
         let exact = fit_line(Line::from(vec![Span::raw("abcd"), Span::raw("ef")]), 4);
-        assert_eq!(exact.to_string(), "a...");
+        assert_eq!(exact.to_string(), "abc…");
     }
 
     #[test]
@@ -670,7 +665,7 @@ mod tests {
     fn truncates_wide_text_to_terminal_column_budget() {
         let truncated = truncate_to_width("office-世界-network", 12);
         assert!(truncated.width() <= 12);
-        assert!(truncated.ends_with("..."));
+        assert!(truncated.ends_with("…"));
     }
 
     #[test]
@@ -691,7 +686,7 @@ mod tests {
     #[test]
     fn sanitized_controls_consume_terminal_width_when_truncated() {
         let truncated = truncate_to_width("\u{1b}abcdef", 5);
-        assert_eq!(truncated, "�a...");
+        assert_eq!(truncated, "�abc…");
         assert_eq!(truncated.width(), 5);
     }
 

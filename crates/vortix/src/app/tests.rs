@@ -3163,7 +3163,7 @@ fn the_first_public_address_is_not_logged_as_a_change() {
     assert!(
         !crate::logger::get_logs()
             .iter()
-            .any(|entry| entry.message.contains("Detecting... -> 198.51.100.77")),
+            .any(|entry| entry.message.contains("Detecting… -> 198.51.100.77")),
         "a placeholder was logged as an address"
     );
 }

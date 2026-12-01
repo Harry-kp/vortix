@@ -848,7 +848,7 @@ fn compact_to_fit(audit: Vec<Line<'static>>, available_height: usize) -> Vec<Lin
 /// placeholders.
 ///
 /// Parsing is the whole test, and deliberately so: `detecting…`,
-/// `unavailable`, `Fetching...`, an error string and the empty string all
+/// `unavailable`, `Fetching…`, an error string and the empty string all
 /// fail it, so no list of placeholder spellings has to be kept in sync here.
 /// Before this, a probe that had given up stored the word `unavailable` in
 /// the exit-address field and the row compared that word against the real

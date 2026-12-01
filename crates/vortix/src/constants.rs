@@ -173,11 +173,11 @@ pub const CONFIG_VIEWER_CHROME_LINES: u16 = 4;
 // === UI Messages ===
 
 /// Backend initialization message.
-pub const MSG_BACKEND_INIT: &str = "IO: Initializing VPN backend...";
+pub const MSG_BACKEND_INIT: &str = "IO: Initializing VPN backend…";
 /// Detection in progress placeholder.
-pub const MSG_DETECTING: &str = "Detecting...";
+pub const MSG_DETECTING: &str = "Detecting…";
 /// Data fetching placeholder.
-pub const MSG_FETCHING: &str = "Fetching...";
+pub const MSG_FETCHING: &str = "Fetching…";
 /// What ISP and location read when the lookup answered without them.
 pub const MSG_UNKNOWN: &str = "Unknown";
 
@@ -263,7 +263,7 @@ pub const EXT_OVPN: &str = ".ovpn";
 
 // === Messages: General (Toast/Logs) ===
 
-pub const MSG_DOWNLOADING: &str = "Downloading profile...";
+pub const MSG_DOWNLOADING: &str = "Downloading profile…";
 pub const MSG_DOWNLOAD_FAILED: &str = "Download failed: ";
 pub const MSG_IMPORT_ERROR: &str = "Error: ";
 pub const MSG_NO_FILES_FOUND: &str = "No .conf or .ovpn files found";
