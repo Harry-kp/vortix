@@ -180,7 +180,7 @@ pub enum Commands {
         watch: bool,
 
         /// Watch interval in seconds
-        #[arg(long, default_value = "2", value_name = "SECS", value_parser = clap::value_parser!(u64).range(1..))]
+        #[arg(long, default_value = "2", value_name = "SECS", value_parser = clap::value_parser!(u64).range(1..=86_400))]
         interval: u64,
 
         /// One-line status summary
@@ -448,6 +448,12 @@ mod tests {
             }
             other => panic!("expected Down, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_zero_watch_interval_names_the_range_a_person_can_read() {
+        let error = Args::try_parse_from(["vortix", "status", "--interval", "0"]).unwrap_err();
+        assert!(error.to_string().contains("1..=86400"), "{error}");
     }
 
     #[test]
