@@ -127,7 +127,27 @@ pub fn runtime_handle() -> Option<tokio::runtime::Handle> {
 /// Run a one-shot subprocess through the process-wide runner. A non-zero
 /// exit is `Ok`: check `CommandOutcome::success`.
 pub fn run(spec: CommandSpec) -> Result<CommandOutcome, ProcessError> {
+    #[cfg(test)]
+    if let Some(mock) = THREAD_RUNNER.with(|slot| slot.borrow().clone()) {
+        return mock.run_sync(spec);
+    }
     global_runner().run_blocking(spec)
+}
+
+#[cfg(test)]
+thread_local! {
+    static THREAD_RUNNER: std::cell::RefCell<Option<MockRunner>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Answer [`run`] on this test's thread from `runner` while `f` runs, so a
+/// test can script failures without touching the shared runner.
+#[cfg(test)]
+pub fn with_runner<T>(runner: &MockRunner, f: impl FnOnce() -> T) -> T {
+    THREAD_RUNNER.with(|slot| slot.replace(Some(runner.clone())));
+    let result = f();
+    THREAD_RUNNER.with(std::cell::RefCell::take);
+    result
 }
 
 /// Run a simple unprivileged command and discard invocation errors.

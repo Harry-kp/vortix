@@ -47,6 +47,9 @@ large profile may need longer: `sudo vortix up <profile> --timeout 60`.
 Vortix could not set its routes, DNS or firewall, so the connect is rolled back and nothing is
 left running. The rest of the message names what failed.
 
+**"Network settings not applied: … could not be removed".** A route Vortix no longer needs
+would not go away. Vortix keeps trying to remove it, and the notice clears once it is gone.
+
 **"This profile needs saved credentials".** The CLI cannot type an OpenVPN username and
 password. Save them once in the dashboard (`a` on the profile).
 

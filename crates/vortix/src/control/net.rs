@@ -132,7 +132,9 @@ impl Net {
         }
         // Routes that failed keep the stricter firewall: traffic would leave
         // outside the tunnel. A DNS failure keeps the tunnel up (DNS reads
-        // Unverified), so it must not keep an older block either.
+        // Unverified), so it must not keep an older block either; nor does
+        // a stale route that would not go away.
+        let removed = self.remove_routes(target);
         self.apply_routes(target)?;
         let dns_result = self.apply_dns(target);
         if !tightening {
@@ -140,41 +142,47 @@ impl Net {
         }
         dns_result?;
         let routes = std::mem::take(&mut self.applied.routes);
+        let host_routes = std::mem::take(&mut self.applied.host_routes);
         self.applied = target.clone();
         self.applied.routes = routes;
+        self.applied.host_routes = host_routes;
+        removed?;
         Self::verify_routes(target)
+    }
+
+    /// Remove the routes `target` no longer carries. One that would not go
+    /// stays recorded, so the next apply tries again.
+    fn remove_routes(&mut self, target: &NetworkPlan) -> Result<(), String> {
+        use crate::platform::Routes as table;
+        let mut first_error = None;
+        // A prefix the target still carries is retargeted in place, never
+        // deleted first: that gap leaks traffic onto the real address.
+        // A teardown removes its interface's routes; they stay recorded until then.
+        self.applied.routes.retain(|cidr, interface| {
+            if target.routes.contains_key(cidr) || target.releasing.contains(interface) {
+                return true;
+            }
+            // A route on a vanished interface went with it.
+            crate::platform::interface_exists(interface)
+                && table::unbind_route(&cidr.to_string(), interface)
+                    .map_err(|error| first_error.get_or_insert(error))
+                    .is_err()
+        });
+        self.applied.host_routes.retain(|endpoint| {
+            target.host_routes.contains(endpoint)
+                || table::unbind_host_route(*endpoint)
+                    .map_err(|error| first_error.get_or_insert(error))
+                    .is_err()
+        });
+        first_error.map_or(Ok(()), Err)
     }
 
     fn apply_routes(&mut self, target: &NetworkPlan) -> Result<(), String> {
         use crate::platform::Routes as table;
-        // A prefix the target still carries is retargeted in place, never
-        // deleted first: that gap leaks traffic onto the real address.
-        // A teardown removes its interface's routes; they stay recorded until then.
-        let (released, dropped): (Vec<_>, Vec<_>) = self
-            .applied
-            .routes
-            .iter()
-            .filter(|(cidr, _)| !target.routes.contains_key(cidr))
-            .map(|(cidr, interface)| (*cidr, interface.clone()))
-            .partition(|(_, interface)| target.releasing.contains(interface));
-        for (cidr, interface) in dropped
-            .iter()
-            .filter(|(_, interface)| crate::platform::interface_exists(interface))
-        {
-            if let Err(error) = table::unbind_route(&cidr.to_string(), interface) {
-                tracing::warn!(target: "vortix::net", %cidr, %interface, %error, "route removal failed");
-            }
-        }
-        for endpoint in self.applied.host_routes.difference(&target.host_routes) {
-            if let Err(error) = table::unbind_host_route(*endpoint) {
-                tracing::warn!(target: "vortix::net", %endpoint, %error, "server route removal failed");
-            }
-        }
         // Recorded before binding, so whatever a failed bind leaves behind is
         // still unbound by the next diff.
-        self.applied.routes.clone_from(&target.routes);
-        self.applied.routes.extend(released);
-        self.applied.host_routes.clone_from(&target.host_routes);
+        self.applied.routes.extend(target.routes.clone());
+        self.applied.host_routes.extend(&target.host_routes);
         let mut first_error = None;
         for v4 in [true, false] {
             let endpoints: Vec<_> = target
@@ -322,5 +330,52 @@ impl Net {
             })
             .map(|((cidr, interface, _), _)| (cidr, interface.clone()))
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::process::mock::{ScriptedOutcome, SpecMatcher};
+
+    /// A server route that would not go stays recorded and is removed by the
+    /// next apply, instead of being forgotten on the host.
+    #[test]
+    fn a_failed_route_removal_is_retried() {
+        let (_config, _guard) = crate::config::set_temp_config_dir();
+        let dir = tempfile::tempdir().unwrap();
+        let (uid, _) = crate::platform::effective_user_group_ids();
+        let store = Arc::new(
+            TunnelOwnershipStore::new(dir.path().join("runtime"), uid, uid, "boot").unwrap(),
+        );
+        let endpoint: IpAddr = "198.51.100.7".parse().unwrap();
+        let connected = NetworkPlan {
+            host_routes: BTreeSet::from([endpoint]),
+            ..NetworkPlan::default()
+        };
+        let mut net = Net::new(dir.path().to_path_buf(), connected, store);
+        // The firewall is already open; changing it needs root.
+        net.saved_mode = Some(KillSwitchMode::Off);
+        let runner = crate::process::MockRunner::with_default_success();
+        runner.expect(SpecMatcher::Any, ScriptedOutcome::Failure("busy".into()));
+        let target = NetworkPlan::default();
+
+        crate::process::with_runner(&runner, || {
+            let failed = net.apply(&target, KillSwitchMode::Off);
+            assert!(failed.is_err_and(|error| error.contains("198.51.100.7")));
+            assert!(net.applied.host_routes.contains(&endpoint));
+            assert_eq!(net.apply(&target, KillSwitchMode::Off), Ok(()));
+        });
+        assert!(net.applied.host_routes.is_empty());
+        let deletes = runner
+            .invocations()
+            .into_iter()
+            .filter(|call| {
+                call.args
+                    .iter()
+                    .any(|arg| arg.starts_with(&endpoint.to_string()))
+            })
+            .count();
+        assert_eq!(deletes, 2);
     }
 }
