@@ -297,6 +297,25 @@ pub fn hex(bytes: &[u8]) -> String {
         })
 }
 
+const MAX_PROFILE_BYTES: u64 = 4 * 1024 * 1024;
+
+/// The body of the profile at `path`, for the protocol parsers' `*_file` readers.
+///
+/// # Errors
+///
+/// The open or read error, or a body over 4 MiB, as text.
+pub fn read_profile_body(path: &std::path::Path) -> Result<String, String> {
+    let file = File::open(path).map_err(|error| format!("open profile: {error}"))?;
+    let mut body = String::new();
+    file.take(MAX_PROFILE_BYTES + 1)
+        .read_to_string(&mut body)
+        .map_err(|error| format!("read profile: {error}"))?;
+    if body.len() as u64 > MAX_PROFILE_BYTES {
+        return Err("profile is larger than 4 MiB".into());
+    }
+    Ok(body)
+}
+
 /// A `.conf` or `.ovpn` file, or a mesh driver's: the only extensions a profile can have.
 #[must_use]
 pub fn has_profile_extension(path: &std::path::Path) -> bool {

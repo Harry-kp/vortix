@@ -249,6 +249,11 @@ pub struct MeshProfile {
 }
 
 impl MeshProfile {
+    /// Read and parse the profile at `path`.
+    pub fn parse_file(path: &Path) -> Result<Self, String> {
+        Self::parse(&crate::profile::read_profile_body(path)?)
+    }
+
     pub fn parse(content: &str) -> Result<Self, String> {
         let profile: Self = toml::from_str(content).map_err(|error: toml::de::Error| {
             // The error's own text quotes the line, which may hold the key.

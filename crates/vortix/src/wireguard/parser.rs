@@ -88,6 +88,15 @@ impl WgParsedProfile {
     }
 }
 
+/// Read and parse the profile at `path`.
+///
+/// # Errors
+///
+/// The read error, or the parse error, as text.
+pub fn parse_wg_file(path: &std::path::Path) -> Result<WgParsedProfile, String> {
+    parse_wg_conf(&crate::profile::read_profile_body(path)?).map_err(|error| error.to_string())
+}
+
 /// Parse a `.conf` (INI-style) body into [`WgParsedProfile`].
 ///
 /// # Errors

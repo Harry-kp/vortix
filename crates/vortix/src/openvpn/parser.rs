@@ -144,8 +144,7 @@ pub fn static_challenge_prompt(path: &std::path::Path) -> Option<String> {
 ///
 /// The read error, or the parse error, as text.
 pub fn parse_ovpn_file(path: &std::path::Path) -> Result<OvpnParsedProfile, String> {
-    let text = std::fs::read_to_string(path).map_err(|error| format!("read profile: {error}"))?;
-    parse_ovpn_conf(&text).map_err(|error| error.to_string())
+    parse_ovpn_conf(&crate::profile::read_profile_body(path)?).map_err(|error| error.to_string())
 }
 
 /// Parse a `.ovpn` body into [`OvpnParsedProfile`].
