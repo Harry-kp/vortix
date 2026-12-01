@@ -290,6 +290,12 @@ and holds its own `pf` enable reference, so another app releasing its reference 
 10 seconds and puts them back if other software removed or changed them, with one warning in
 the Event Log.
 
+While the rules block, the local network stays reachable only at private addresses (`10/8`,
+`172.16/12`, `192.168/16`, except those a split tunnel routes), and DHCP only as broadcast. On a
+network with public or CGNAT (`100.64/10`) addresses, such as some campus or carrier networks,
+the computer cannot renew its DHCP lease directly with the server; it renews by broadcast late
+in the lease instead.
+
 A NetBird network reaches its peers and relays at addresses nobody knows in advance, so the
 blocking modes let NetBird's own daemon out to any address, while it connects and while it is
 up: Vortix runs it under group 51820, and on Linux NetBird also marks its traffic (`0x1BD00`),
