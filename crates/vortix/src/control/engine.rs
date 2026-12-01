@@ -1186,6 +1186,7 @@ impl Engine {
             return;
         }
         let result = self.net.apply(&target, self.state.kill_switch);
+        let firewall_in_place = self.net.firewall_in_place(&target, self.state.kill_switch);
         self.applied_at = Instant::now();
         self.applied = Some(target);
         let settled = match result {
@@ -1204,7 +1205,12 @@ impl Engine {
                     );
                 }
                 self.apply_error = Some(error.clone());
-                Outcome::Failed(error)
+                // Only a kill switch change waits here; a DNS or route failure is not its.
+                if firewall_in_place {
+                    Outcome::Done
+                } else {
+                    Outcome::Failed(error)
+                }
             }
         };
         let waiting = self
@@ -1333,12 +1339,14 @@ impl Engine {
                 };
             }
         }
-        let kill_switch_state =
-            if self.apply_error.is_some() && self.state.kill_switch != KillSwitchMode::Off {
-                KillSwitchState::Degraded
-            } else {
-                target.kill_switch_state
-            };
+        let kill_switch_state = if self.state.kill_switch != KillSwitchMode::Off
+            && self.apply_error.is_some()
+            && !self.net.firewall_in_place(&target, self.state.kill_switch)
+        {
+            KillSwitchState::Degraded
+        } else {
+            target.kill_switch_state
+        };
         let mut routes = self
             .entries
             .iter()
@@ -2071,6 +2079,31 @@ mod tests {
                 reason: crate::tunnel::DegradedReason::DnsNotApplied
             }
         );
+    }
+
+    /// The kill switch reports the firewall alone: DNS that failed to apply
+    /// reads as a DNS problem, and only a firewall not in place as Degraded.
+    #[test]
+    fn a_dns_failure_leaves_the_kill_switch_state_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut engine, _rx) = test_engine(dir.path(), vec![ovpn(dir.path(), "a", 5)]);
+        up(&mut engine, "a", 1);
+        let target = plan(&engine.state.plan_input());
+        engine.applied = Some(target.clone());
+        engine.apply_error = Some("DNS could not be applied".into());
+
+        engine.publish();
+        assert_eq!(
+            engine.published.kill_switch_state,
+            KillSwitchState::Degraded
+        );
+
+        engine
+            .net
+            .assume_firewall(&target, engine.state.kill_switch);
+        engine.publish();
+        assert_eq!(engine.published.kill_switch_state, target.kill_switch_state);
+        assert_ne!(target.kill_switch_state, KillSwitchState::Degraded);
     }
 
     /// A full tunnel Vortix did not start cannot be switched away from, so

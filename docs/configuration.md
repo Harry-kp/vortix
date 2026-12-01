@@ -143,8 +143,8 @@ DNS, and Vortix leaves it alone.
   neither, a profile that carries DNS is refused as a missing dependency. NetworkManager and
   `/etc/resolv.conf` are only read, to show the current resolver.
 
-If the resolvers cannot be applied, the tunnel stays up, Security Guard shows DNS `Unverified`
-and, unless the kill switch is off, the kill switch `Degraded`, and Vortix keeps retrying. The
-tunnel's health reads `Degraded: DNS not applied` in the dashboard and `vortix status`.
+If the resolvers cannot be applied, the tunnel stays up, Security Guard shows DNS `Unverified`,
+and Vortix keeps retrying. The tunnel's health reads `Degraded: DNS not applied` in the
+dashboard and `vortix status`. The kill switch state is unaffected: it reports the firewall only.
 Every 10 seconds Vortix reads the applied resolvers back and reapplies them if other software
 changed them, with one warning in the Event Log.

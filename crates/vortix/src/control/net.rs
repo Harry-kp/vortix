@@ -246,11 +246,17 @@ impl Net {
         }
     }
 
-    fn apply_firewall(&mut self, target: &NetworkPlan, mode: KillSwitchMode) -> Result<(), String> {
-        if self.saved_mode == Some(mode)
+    /// Whether the host carries `target`'s firewall for `mode`; what the kill
+    /// switch reports, whatever happened to routes or DNS.
+    #[must_use]
+    pub fn firewall_in_place(&self, target: &NetworkPlan, mode: KillSwitchMode) -> bool {
+        self.saved_mode == Some(mode)
             && self.applied.firewall == target.firewall
             && self.applied.kill_switch_state == target.kill_switch_state
-        {
+    }
+
+    fn apply_firewall(&mut self, target: &NetworkPlan, mode: KillSwitchMode) -> Result<(), String> {
+        if self.firewall_in_place(target, mode) {
             return Ok(());
         }
         let (allow, applied) = match &target.firewall {
@@ -304,6 +310,13 @@ impl Net {
     pub fn forget_applied(&mut self) {
         self.saved_mode = None;
         self.dns.invalidate_effective("changed outside Vortix");
+    }
+
+    #[cfg(test)]
+    pub(super) fn assume_firewall(&mut self, target: &NetworkPlan, mode: KillSwitchMode) {
+        self.applied.firewall = target.firewall.clone();
+        self.applied.kill_switch_state = target.kill_switch_state;
+        self.saved_mode = Some(mode);
     }
 
     fn verify_routes(target: &NetworkPlan) -> Result<(), String> {
