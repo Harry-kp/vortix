@@ -123,7 +123,7 @@ pub(crate) fn prepare_profile_import(
             .and_then(|stem| stem.to_str())
             .ok_or_else(|| "WireGuard profile filename is not valid UTF-8".to_string())?;
         crate::profile::validate_wireguard_interface_name(interface_name).map_err(|reason| {
-            format!("{reason}. Rename the file (for example, to wg07.conf) and import it again")
+            format!("'{interface_name}' is not a usable profile name. {reason}. Rename the file (for example, to wg07.conf) and import it again")
         })?;
     }
 
@@ -772,6 +772,7 @@ proto udp
             panic!("invalid WireGuard filename must be rejected");
         };
 
+        assert!(error.contains("'07-wireguard-split-ip' is not a usable profile name"));
         assert!(error.contains("1–15 characters"));
         assert!(error.contains("Rename the file"));
         assert!(error.contains("wg07.conf"));

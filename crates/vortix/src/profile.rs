@@ -20,7 +20,7 @@ pub fn validate_wireguard_interface_name(name: &str) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!(
-            "WireGuard name must be 1–{MAX_WIREGUARD_INTERFACE_NAME_BYTES} characters using only letters, numbers, _, ., or -"
+            "A WireGuard profile name must be 1–{MAX_WIREGUARD_INTERFACE_NAME_BYTES} characters using only letters, numbers, _, ., or -"
         ))
     }
 }
