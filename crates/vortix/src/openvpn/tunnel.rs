@@ -1166,6 +1166,10 @@ mod tests {
             "a closed directory hides it"
         );
 
+        // Root without sudo reads as root, so the refusal below cannot happen (CI containers).
+        if crate::platform::is_root() {
+            return;
+        }
         let root_only = ["/etc/shadow", "/etc/master.passwd"]
             .into_iter()
             .find(|path| Path::new(path).exists())
