@@ -55,11 +55,16 @@ EXIT CODES:
     141 The output pipe closed early (for example, piped into head)";
 
 const IMPORT_HELP: &str = "\
-Supports .conf (WireGuard), .ovpn (OpenVPN), .netbird (NetBird), directories
-for bulk import, and http/https URLs for remote config download. For NetBird, netbird
-adds the network of the NetBird app on this computer (else NetBird's cloud) and
-netbird <server URL> a company's own, each signing in on first connect;
-/var/lib/netbird moves the app's network here with its device and login.
+Import VPN profile(s) from a file, directory, or URL
+
+Takes a WireGuard .conf, an OpenVPN .ovpn or .conf, a NetBird .netbird, a
+directory (every profile in it) or an http(s) URL. A profile is named after
+its file.
+
+NetBird: `netbird` joins the network of the NetBird app on this computer
+(else NetBird's cloud), `netbird <server URL>` a company's own server; each
+signs in on first connect. /var/lib/netbird moves the NetBird app's network,
+device and login to Vortix.
 
 EXAMPLES:
     vortix import ./work.conf             Import a WireGuard profile
