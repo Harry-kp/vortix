@@ -1,9 +1,4 @@
 //! Linux VPN interface detection via `libc::getifaddrs` + `/sys/class/net`.
-//!
-//! replaced the `ip addr show <iface>` shell-out with a direct
-//! `libc::getifaddrs` walk for IPv4 address discovery and a `/sys/class/net/<iface>/mtu`
-//! read for MTU. No more parsing of human-formatted `ip` output; no PATH dependency
-//! on iproute2 for read-only interface inspection.
 
 /// Linux interface detection using `libc::getifaddrs` and `/sys/class/net`.
 pub struct LinuxInterface;
@@ -22,18 +17,17 @@ impl LinuxInterface {
 
     #[must_use]
     pub fn get_wireguard_pid(interface: &str) -> Option<u32> {
-        // walk /proc directly instead of shelling to `ps`.
-        // Kernel WG has no userspace PID (returns None); wireguard-go has
-        // a process whose cmdline contains both "wireguard" and the
-        // interface name.
+        // Kernel WireGuard has no process; wireguard-go's cmdline names
+        // "wireguard" and the interface.
+        let uevent = std::fs::read_to_string(format!("/sys/class/net/{interface}/uevent"));
+        if uevent.is_ok_and(|uevent| is_kernel_wireguard(&uevent)) {
+            return None;
+        }
         find_pid_with_cmdline_substrings(&["wireguard", interface])
     }
 
     #[must_use]
     pub fn get_interface_info(interface: &str) -> (String, String) {
-        // IPv4 address from libc::getifaddrs; MTU from sysfs.
-        // Used to shell to `ip addr show <iface>` and parse the human-
-        // formatted output — both are direct kernel reads now.
         let ip = get_interface_ipv4(interface).unwrap_or_default();
         let mtu = read_sysfs_mtu(interface).unwrap_or_default();
         (ip, mtu)
@@ -42,11 +36,6 @@ impl LinuxInterface {
 
 /// Walk `/proc/[pid]/cmdline` and return the first PID whose cmdline
 /// contains ALL of the given substring needles (case-insensitive).
-///
-/// Replaces the `ps -eo pid,args` shell-out used for finding userspace
-/// `WireGuard` processes (wireguard-go). Pure stdlib; no PATH dependency
-/// on procps.
-///
 pub(crate) fn find_pid_with_cmdline_substrings(needles: &[&str]) -> Option<u32> {
     matching_pids(needles, Some(1)).into_iter().next()
 }
@@ -132,6 +121,10 @@ fn get_interface_ipv4(interface: &str) -> Option<String> {
         libc::freeifaddrs(ifap);
         result
     }
+}
+
+fn is_kernel_wireguard(uevent: &str) -> bool {
+    uevent.lines().any(|line| line == "DEVTYPE=wireguard")
 }
 
 /// Read the MTU value for `interface` from `/sys/class/net/<iface>/mtu`.
@@ -273,16 +266,18 @@ pub(crate) fn parse_ip_addr(ip_addr: &str) -> Vec<(String, String, String)> {
 mod tests {
     use super::*;
 
-    // the previous `parse_ip_addr_output` tests asserted
-    // string-parsing of human-formatted `ip addr show` output. That
-    // parser is gone; tests are obsolete. The new implementation
-    // exercises libc::getifaddrs + sysfs reads, which depend on real
-    // kernel state — those go in the integration suite, not here.
-
     #[test]
     fn get_interface_ipv4_returns_none_for_nonexistent_interface() {
         let result = get_interface_ipv4("vortix-nonexistent-test-iface-xyz");
         assert!(result.is_none());
+    }
+
+    #[test]
+    fn only_a_kernel_wireguard_device_skips_the_process_walk() {
+        assert!(is_kernel_wireguard(
+            "DEVTYPE=wireguard\nINTERFACE=wg0\nIFINDEX=5\n"
+        ));
+        assert!(!is_kernel_wireguard("INTERFACE=wg0\nIFINDEX=5\n"));
     }
 
     #[test]
