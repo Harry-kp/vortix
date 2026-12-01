@@ -58,6 +58,13 @@ impl HostCheck {
                 return Some("Kill switch rules were changed outside Vortix".to_string());
             }
         }
+        let endpoints = self.plan.host_routes.iter().copied().collect::<Vec<_>>();
+        if let Some(endpoint) = crate::platform::Routes::host_routes_off_gateway(&endpoints).first()
+        {
+            return Some(format!(
+                "The route to VPN server {endpoint} no longer uses the current network gateway"
+            ));
+        }
         let (desired, effective) = self.dns.as_ref()?;
         crate::platform::Dns
             .verify(desired, effective)
@@ -274,7 +281,8 @@ impl Net {
     }
 
     /// What of `plan` to read back off the engine thread: the firewall while
-    /// it blocks, and the DNS Vortix applied. `None` when neither.
+    /// it blocks, the VPN server routes, and the DNS Vortix applied. `None`
+    /// when none.
     #[must_use]
     pub fn host_check(&self, plan: &NetworkPlan) -> Option<HostCheck> {
         let dns = self
@@ -282,7 +290,10 @@ impl Net {
             .desired()
             .filter(|_| self.dns.effective().status == DnsEffectiveStatus::Applied)
             .map(|desired| (desired.clone(), self.dns.effective().clone()));
-        (matches!(plan.firewall, Firewall::Block(_)) || dns.is_some()).then(|| HostCheck {
+        (matches!(plan.firewall, Firewall::Block(_))
+            || !plan.host_routes.is_empty()
+            || dns.is_some())
+        .then(|| HostCheck {
             plan: plan.clone(),
             dns,
         })
@@ -337,6 +348,25 @@ impl Net {
 mod tests {
     use super::*;
     use crate::process::mock::{ScriptedOutcome, SpecMatcher};
+
+    /// A new network gateway (Wi-Fi to Ethernet) must re-pin the VPN server
+    /// route, so it is read back even with no firewall or DNS to check.
+    #[test]
+    fn server_routes_are_read_back() {
+        let (_config, _guard) = crate::config::set_temp_config_dir();
+        let dir = tempfile::tempdir().unwrap();
+        let (uid, _) = crate::platform::effective_user_group_ids();
+        let store = Arc::new(
+            TunnelOwnershipStore::new(dir.path().join("runtime"), uid, uid, "boot").unwrap(),
+        );
+        let net = Net::new(dir.path().to_path_buf(), NetworkPlan::default(), store);
+        let plan = NetworkPlan {
+            host_routes: BTreeSet::from(["198.51.100.7".parse().unwrap()]),
+            ..NetworkPlan::default()
+        };
+        assert!(net.host_check(&NetworkPlan::default()).is_none());
+        assert!(net.host_check(&plan).is_some());
+    }
 
     /// A server route that would not go stays recorded and is removed by the
     /// next apply, instead of being forgotten on the host.

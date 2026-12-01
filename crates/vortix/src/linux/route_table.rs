@@ -101,6 +101,42 @@ impl LinuxRouteTable {
             .collect()
     }
 
+    /// The `endpoints` whose host route is missing or not via the physical
+    /// default gateway, from one `ip route show` per address family. With no
+    /// physical gateway there is nothing to pin to, so none is reported.
+    #[must_use]
+    pub fn host_routes_off_gateway(endpoints: &[IpAddr]) -> Vec<IpAddr> {
+        let mut off = Vec::new();
+        for v4 in [true, false] {
+            let family = endpoints
+                .iter()
+                .filter(|endpoint| endpoint.is_ipv4() == v4)
+                .copied()
+                .collect::<Vec<_>>();
+            if family.is_empty() {
+                continue;
+            }
+            // xtask:allow-shell-regression: `ip route show` lists the main table, default and host rows, in one read.
+            let spec = CommandSpec::oneshot(
+                "ip",
+                vec![
+                    if v4 { "-4" } else { "-6" }.into(),
+                    "route".into(),
+                    "show".into(),
+                ],
+            )
+            .timeout(ROUTE_QUERY_TIMEOUT)
+            .output_limit(4 * 1024 * 1024);
+            if let Some(output) = crate::process::run(spec)
+                .ok()
+                .filter(crate::process::CommandOutcome::success)
+            {
+                off.extend(off_gateway(&output.stdout_lossy(), &family));
+            }
+        }
+        off
+    }
+
     #[must_use]
     pub fn route_interface_for(target: IpAddr) -> DefaultRouteObservation {
         let Some(text) = route_get(target) else {
@@ -240,6 +276,30 @@ fn parse_default_gateway(text: &str) -> Option<String> {
         }
         _ => Some(gateway),
     }
+}
+
+/// The `endpoints` whose `ip route show` row is not via the gateway and
+/// device of the default row.
+fn off_gateway(table: &str, endpoints: &[IpAddr]) -> Vec<IpAddr> {
+    let next_hop = |destination: &str| {
+        table
+            .lines()
+            .filter(|line| line.split_whitespace().next() == Some(destination))
+            .find_map(|line| Some((parse_gateway(line)?, parse_interface(line)?)))
+    };
+    let Some(physical) = next_hop("default") else {
+        return Vec::new();
+    };
+    endpoints
+        .iter()
+        .filter(|endpoint| {
+            next_hop(&endpoint.to_string())
+                .or_else(|| next_hop(&crate::cidr::Cidr::host(**endpoint).to_string()))
+                .as_ref()
+                != Some(&physical)
+        })
+        .copied()
+        .collect()
 }
 
 /// Extract the gateway IP from any line containing `via <ip>`.
@@ -401,6 +461,29 @@ mod tests {
         assert_eq!(
             parse_default_gateway(multipath).as_deref(),
             Some("fe80::1%wlan0")
+        );
+    }
+
+    /// Wi-Fi to Ethernet: the server's host route still names the old
+    /// gateway (or is gone with its link), so it has to be pinned again.
+    #[test]
+    fn a_server_route_off_the_physical_gateway_is_found_in_one_read() {
+        let table = "default via 10.0.0.1 dev eth0 proto dhcp metric 100\n\
+                     default via 192.168.1.1 dev wlan0 proto dhcp metric 600\n\
+                     10.0.0.0/24 dev eth0 proto kernel scope link src 10.0.0.5\n\
+                     198.51.100.7 via 192.168.1.1 dev wlan0\n\
+                     203.0.113.9 via 10.0.0.1 dev eth0\n";
+        let ip = |text: &str| text.parse::<IpAddr>().unwrap();
+        assert_eq!(
+            off_gateway(
+                table,
+                &[ip("198.51.100.7"), ip("203.0.113.9"), ip("192.0.2.1")]
+            ),
+            [ip("198.51.100.7"), ip("192.0.2.1")]
+        );
+        assert!(
+            off_gateway("default dev ppp0 scope link\n", &[ip("192.0.2.1")]).is_empty(),
+            "no physical gateway: nothing to pin to"
         );
     }
 
