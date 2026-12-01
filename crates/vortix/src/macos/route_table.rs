@@ -280,15 +280,8 @@ fn route_lookup(
 /// The `endpoints` whose host row is not via the gateway and link of the
 /// physical default row of their family.
 fn off_gateway(table: &[(crate::cidr::Cidr, String, String)], endpoints: &[IpAddr]) -> Vec<IpAddr> {
-    let next_hop = |destination: crate::cidr::Cidr| {
-        table
-            .iter()
-            .find(|(cidr, gateway, netif)| {
-                *cidr == destination
-                    && !netif.starts_with("utun")
-                    && address_part(gateway).parse::<IpAddr>().is_ok()
-            })
-            .map(|(_, gateway, netif)| (address_part(gateway), netif))
+    let next_hop = |destination| {
+        physical_next_hop(table, destination).map(|(gateway, netif)| (address_part(gateway), netif))
     };
     endpoints
         .iter()
@@ -418,21 +411,40 @@ pub(crate) fn unbind_host_route_args(destination: IpAddr) -> Vec<String> {
     ]
 }
 
-/// Gateway of the literal `default` (/0) row in `netstat -rn` output.
+/// Gateway and link of the unscoped `destination` row on a physical link.
 ///
-/// Only a real IP on a physical interface counts: an interface-scoped route
-/// renders its gateway as a link (`index: 20 utun4`), and macOS lists its own
-/// utun tunnels as IPv6 defaults. An IPv6 gateway keeps its `%zone`.
-pub(crate) fn parse_default_slot_gateway(text: &str) -> Option<String> {
-    text.lines()
-        .filter_map(|line| {
-            let fields = line.split_whitespace().collect::<Vec<_>>();
-            let (destination, gateway) = (*fields.first()?, *fields.get(1)?);
-            let on_tunnel = fields.get(3).is_some_and(|netif| netif.starts_with("utun"));
-            (destination == "default" && !on_tunnel).then_some(gateway)
+/// Only a real IP counts: an interface-scoped route renders its gateway as a
+/// link (`index: 20 utun4`), and macOS lists its own utun tunnels as IPv6
+/// defaults. An IPv6 gateway keeps its `%zone`.
+fn physical_next_hop(
+    table: &[(crate::cidr::Cidr, String, String)],
+    destination: crate::cidr::Cidr,
+) -> Option<(&str, &str)> {
+    table
+        .iter()
+        .find(|(cidr, gateway, netif)| {
+            *cidr == destination
+                && !netif.starts_with("utun")
+                && address_part(gateway).parse::<IpAddr>().is_ok()
         })
-        .find(|gateway| address_part(gateway).parse::<IpAddr>().is_ok())
-        .map(ToOwned::to_owned)
+        .map(|(_, gateway, netif)| (gateway.as_str(), netif.as_str()))
+}
+
+/// Gateway of the physical default (/0) row in one family's `netstat -rn`.
+pub(crate) fn parse_default_slot_gateway(text: &str) -> Option<String> {
+    let table = parse_route_table(text);
+    [IpAddr::from([0u8; 4]), IpAddr::from([0u16; 8])]
+        .into_iter()
+        .find_map(|addr| {
+            physical_next_hop(
+                &table,
+                crate::cidr::Cidr {
+                    addr,
+                    prefix_len: 0,
+                },
+            )
+        })
+        .map(|(gateway, _)| gateway.to_owned())
 }
 
 fn address_part(gateway: &str) -> &str {
@@ -595,6 +607,20 @@ default                                 fe80::1%en0                             
                 "default   fe80::%utun0   UGcIg   utun0\ndefault   fe80::%utun1   UGcIg   utun1\n"
             ),
             None
+        );
+    }
+
+    /// The escape gateway and the server-route check read the same row: a
+    /// scoped (`I`) default listed first is not the physical default.
+    #[test]
+    fn a_scoped_default_is_not_the_physical_gateway() {
+        let netstat = "\
+default            10.0.0.1           UGScIg                en7
+default            192.168.1.1        UGScg                 en0
+";
+        assert_eq!(
+            parse_default_slot_gateway(netstat),
+            Some("192.168.1.1".to_owned())
         );
     }
 
