@@ -291,7 +291,8 @@ and holds its own `pf` enable reference, so another app releasing its reference 
 the Event Log.
 
 While the rules block, the local network stays reachable only at private addresses (`10/8`,
-`172.16/12`, `192.168/16`, except those a split tunnel routes), and DHCP only as broadcast. On a
+`172.16/12`, `192.168/16`, except those a split tunnel routes), DHCP only as broadcast, and
+DHCPv6 only to the all-DHCP-servers address (`ff02::1:2`), answered from link-local. On a
 network with public or CGNAT (`100.64/10`) addresses, such as some campus or carrier networks,
 the computer cannot renew its DHCP lease directly with the server; it renews by broadcast late
 in the lease instead.

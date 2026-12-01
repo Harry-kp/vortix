@@ -5,7 +5,7 @@
 //! The output and forward chains (containers and VMs use forward) drop by
 //! default and accept: loopback; the RFC1918 ranges minus every secondary
 //! tunnel's routes (a primary's `0.0.0.0/0` is never subtracted, its
-//! interface rule covers it); DHCP; IPv6 neighbour discovery; and per tunnel
+//! interface rule covers it); DHCP for IPv4 and IPv6; IPv6 neighbour discovery; and per tunnel
 //! its interface plus each server address, so it can reconnect after a drop.
 
 use crate::control::killswitch::{
@@ -527,8 +527,14 @@ mod nft_policy {
         Group(u32),
         Mark(u32),
         Dhcp,
+        Dhcpv6,
         NeighbourDiscovery,
     }
+
+    /// DHCP leaves only to the broadcast or all-DHCP-servers address: any
+    /// process may bind the client port.
+    const DHCP: &str = "ip daddr 255.255.255.255 udp sport 68 udp dport 67 accept";
+    const DHCPV6: &str = "ip6 daddr ff02::1:2 udp sport 546 udp dport 547 accept";
 
     /// Without these the IPv6 next hop of a VPN server becomes unreachable.
     /// ND only addresses link-local and link-scope multicast with hop limit
@@ -657,11 +663,8 @@ mod nft_policy {
         for range in lan_allowance(active) {
             writeln!(ruleset, "    ip daddr {range} accept").unwrap();
         }
-        writeln!(
-            ruleset,
-            "    ip daddr 255.255.255.255 udp sport 68 udp dport 67 accept"
-        )
-        .unwrap();
+        writeln!(ruleset, "    {DHCP}").unwrap();
+        writeln!(ruleset, "    {DHCPV6}").unwrap();
         writeln!(ruleset, "    {NEIGHBOUR_DISCOVERY}").unwrap();
         for tunnel in active {
             if !tunnel.is_endpoint_allowlist() {
@@ -695,8 +698,11 @@ mod nft_policy {
     }
 
     fn parse_accept_rule(line: &str) -> Option<AcceptRule> {
-        if line == "ip daddr 255.255.255.255 udp sport 68 udp dport 67 accept" {
+        if line == DHCP {
             return Some(AcceptRule::Dhcp);
+        }
+        if line == DHCPV6 {
+            return Some(AcceptRule::Dhcpv6);
         }
         if line == NEIGHBOUR_DISCOVERY || line == NEIGHBOUR_DISCOVERY_NUMERIC {
             return Some(AcceptRule::NeighbourDiscovery);
@@ -879,6 +885,19 @@ mod tests {
         let rules = nft(&[]);
         assert!(!rules.contains("    udp sport 68 udp dport 67 accept"));
         assert!(rules.contains("    ip daddr 255.255.255.255 udp sport 68 udp dport 67 accept"));
+    }
+
+    #[test]
+    fn dhcpv6_exception_reaches_only_the_all_servers_address() {
+        let rules = nft(&[]);
+        assert!(!rules.contains("    udp sport 546 udp dport 547 accept"));
+        let dhcpv6 = "    ip6 daddr ff02::1:2 udp sport 546 udp dport 547 accept\n";
+        assert!(rules.contains(dhcpv6));
+        assert!(nft_policy::snapshot_matches(&[], &rules));
+        assert!(!nft_policy::snapshot_matches(
+            &[],
+            &rules.replace(dhcpv6, "")
+        ));
     }
 
     #[test]
@@ -1095,6 +1114,7 @@ mod tests {
     ip daddr 172.16.0.0/12 accept
     ip daddr 192.168.0.0/16 accept
     ip daddr 255.255.255.255 udp sport 68 udp dport 67 accept
+    ip6 daddr ff02::1:2 udp sport 546 udp dport 547 accept
     ip6 daddr {{ fe80::/10, ff02::/16 }} ip6 hoplimit 255 icmpv6 type {{ nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert }} accept
     oifname \"wg0\" accept
     ip daddr 1.2.3.4 accept

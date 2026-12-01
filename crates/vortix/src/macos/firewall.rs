@@ -41,6 +41,27 @@ const POLICY_LABEL_PREFIX: &str = "vortix-policy:";
 const ND_TYPES: [&str; 3] = ["routersol", "neighbrsol", "neighbradv"];
 const ND_DESTINATIONS: [&str; 2] = ["fe80::/10", "ff02::/16"];
 const PF_RULE_LABEL_MAX_BYTES: usize = 63;
+/// DHCP rules as generated and as `pfctl -sr` prints them. Requests leave
+/// only to the broadcast or all-DHCP-servers address: any process may bind
+/// the client port.
+const DHCP_RULES: [(&str, &str); 4] = [
+    (
+        "pass out quick proto udp from any port 68 to 255.255.255.255 port 67",
+        "pass out quick inet proto udp from any port = 68 to 255.255.255.255 port = 67 keep state",
+    ),
+    (
+        "pass in quick proto udp from any port 67 to any port 68",
+        "pass in quick proto udp from any port = 67 to any port = 68 keep state",
+    ),
+    (
+        "pass out quick proto udp from any port 546 to ff02::1:2 port 547",
+        "pass out quick inet6 proto udp from any port = 546 to ff02::1:2 port = 547 keep state",
+    ),
+    (
+        "pass in quick proto udp from fe80::/10 port 547 to any port 546",
+        "pass in quick inet6 proto udp from fe80::/10 port = 547 to any port = 546 keep state",
+    ),
+];
 
 fn pfctl(args: &[&str]) -> io::Result<crate::process::CommandOutcome> {
     let owned: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
@@ -150,16 +171,9 @@ impl PfFirewall {
         writeln!(rules).unwrap();
 
         writeln!(rules, "# Allow DHCP").unwrap();
-        writeln!(
-            rules,
-            "pass out quick proto udp from any port 68 to 255.255.255.255 port 67"
-        )
-        .unwrap();
-        writeln!(
-            rules,
-            "pass in quick proto udp from any port 67 to any port 68"
-        )
-        .unwrap();
+        for (rule, _) in DHCP_RULES {
+            writeln!(rules, "{rule}").unwrap();
+        }
         writeln!(rules).unwrap();
         writeln!(rules, "# Allow IPv6 neighbour discovery").unwrap();
         for to in ND_DESTINATIONS {
@@ -340,16 +354,8 @@ impl PfFirewall {
 /// Unknown syntax is not accepted, and comparison remains exact after
 /// normalization so an appended label/state/action cannot hide drift.
 fn pfctl_normalized_generated_rule(rule: &str) -> Option<String> {
-    if rule == "pass out quick proto udp from any port 68 to 255.255.255.255 port 67" {
-        return Some(
-            "pass out quick inet proto udp from any port = 68 to 255.255.255.255 port = 67 keep state"
-                .into(),
-        );
-    }
-    if rule == "pass in quick proto udp from any port 67 to any port 68" {
-        return Some(
-            "pass in quick proto udp from any port = 67 to any port = 68 keep state".into(),
-        );
+    if let Some((_, printed)) = DHCP_RULES.iter().find(|(generated, _)| *generated == rule) {
+        return Some((*printed).into());
     }
     if let Some(rest) = rule.strip_prefix("pass out quick inet6 proto icmp6 from any to ") {
         return Some(format!(
@@ -798,6 +804,8 @@ mod tests {
             "pass out quick inet from any to 192.168.0.0/16 flags any keep state",
             "pass out quick inet proto udp from any port = 68 to 255.255.255.255 port = 67 keep state",
             "pass in quick proto udp from any port = 67 to any port = 68 keep state",
+            "pass out quick inet6 proto udp from any port = 546 to ff02::1:2 port = 547 keep state",
+            "pass in quick inet6 proto udp from fe80::/10 port = 547 to any port = 546 keep state",
             "pass out quick inet6 proto ipv6-icmp from any to fe80::/10 icmp6-type routersol no state",
             "pass out quick inet6 proto ipv6-icmp from any to fe80::/10 icmp6-type neighbrsol no state",
             "pass out quick inet6 proto ipv6-icmp from any to fe80::/10 icmp6-type neighbradv no state",
@@ -828,6 +836,16 @@ mod tests {
         let rules = PfFirewall::generate_pf_rules(&[]);
         assert!(!rules.contains("to any port 67"));
         assert!(rules.contains("port 68 to 255.255.255.255 port 67"));
+    }
+
+    /// DHCP for IPv6 likewise reaches only the all-DHCP-servers address, and only
+    /// link-local servers answer.
+    #[test]
+    fn dhcpv6_exception_reaches_only_the_all_servers_address() {
+        let rules = PfFirewall::generate_pf_rules(&[]);
+        assert!(!rules.contains("to any port 547"));
+        assert!(rules.contains("port 546 to ff02::1:2 port 547"));
+        assert!(rules.contains("from fe80::/10 port 547 to any port 546"));
     }
 
     /// Router and neighbour solicitations and adverts reach the IPv6 next
@@ -1097,6 +1115,8 @@ pass out quick to 192.168.0.0/16 flags any
 # Allow DHCP
 pass out quick proto udp from any port 68 to 255.255.255.255 port 67
 pass in quick proto udp from any port 67 to any port 68
+pass out quick proto udp from any port 546 to ff02::1:2 port 547
+pass in quick proto udp from fe80::/10 port 547 to any port 546
 
 # Allow IPv6 neighbour discovery
 pass out quick inet6 proto icmp6 from any to fe80::/10 icmp6-type routersol no state
@@ -1139,6 +1159,8 @@ pass out quick to 192.168.0.0/16 flags any
 # Allow DHCP
 pass out quick proto udp from any port 68 to 255.255.255.255 port 67
 pass in quick proto udp from any port 67 to any port 68
+pass out quick proto udp from any port 546 to ff02::1:2 port 547
+pass in quick proto udp from fe80::/10 port 547 to any port 546
 
 # Allow IPv6 neighbour discovery
 pass out quick inet6 proto icmp6 from any to fe80::/10 icmp6-type routersol no state
@@ -1192,6 +1214,8 @@ pass out quick to 192.168.0.0/16 flags any
 # Allow DHCP
 pass out quick proto udp from any port 68 to 255.255.255.255 port 67
 pass in quick proto udp from any port 67 to any port 68
+pass out quick proto udp from any port 546 to ff02::1:2 port 547
+pass in quick proto udp from fe80::/10 port 547 to any port 546
 
 # Allow IPv6 neighbour discovery
 pass out quick inet6 proto icmp6 from any to fe80::/10 icmp6-type routersol no state
