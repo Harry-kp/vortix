@@ -302,16 +302,27 @@ fn shell_quote(word: &str) -> String {
     }
 }
 
-/// Convenience: build a `CliError` for profile not found.
+/// Convenience: build a `CliError` for profile not found, suggesting the
+/// profile a different case or its file's name points to.
 #[must_use]
 pub fn err_not_found(profile: &str) -> CliError {
+    let stem = std::path::Path::new(profile)
+        .file_stem()
+        .and_then(std::ffi::OsStr::to_str)
+        .unwrap_or(profile);
+    let list = format!("See the available profiles: {}", vortix_command(&["list"]));
+    let hint = crate::config::profiles::load_profiles()
+        .into_iter()
+        .find(|known| {
+            known.name.eq_ignore_ascii_case(profile) || known.name.eq_ignore_ascii_case(stem)
+        })
+        .map_or(list.clone(), |known| {
+            format!("Did you mean '{}'? {list}", known.name)
+        });
     CliError {
         code: "not_found",
         message: format!("Profile '{profile}' not found"),
-        hint: Some(format!(
-            "See the available profiles: {}",
-            vortix_command(&["list"])
-        )),
+        hint: Some(hint),
     }
 }
 

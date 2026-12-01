@@ -83,6 +83,23 @@ fn importing_a_profile_says_how_to_connect_it() {
 }
 
 #[test]
+fn a_profile_typed_as_its_file_or_in_another_case_is_suggested() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = tempfile::tempdir().unwrap();
+    let file = source.path().join("work.ovpn");
+    std::fs::write(&file, "client\ndev tun\nproto udp\nremote 192.0.2.1 1194\n").unwrap();
+    assert!(vortix(dir.path(), &["import", file.to_str().unwrap()])
+        .status
+        .success());
+    for typed in ["./work.ovpn", "Work"] {
+        let out = vortix(dir.path(), &["show", typed]);
+        assert_eq!(out.status.code(), Some(3), "{typed}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("Did you mean 'work'?"), "{typed}: {stderr}");
+    }
+}
+
+#[test]
 fn a_folder_imports_every_profile_in_name_order() {
     let dir = tempfile::tempdir().unwrap();
     let source = tempfile::tempdir().unwrap();
