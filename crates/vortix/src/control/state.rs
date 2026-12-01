@@ -330,7 +330,6 @@ impl State {
         stopped
     }
 
-    /// The tunnel is gone. Returns it when it asked to start again.
     fn awaiting_recovery(&self) -> bool {
         self.tunnels.values().any(|tunnel| {
             tunnel.recovering.is_some() && !tunnel.signing_in && tunnel.phase != Phase::Stopping
@@ -342,6 +341,7 @@ impl State {
         self.held_drop |= self.kill_switch == KillSwitchMode::Auto && self.awaiting_recovery();
     }
 
+    /// The tunnel is gone. Returns it when it asked to start again.
     pub fn stopped(&mut self, profile_id: &ProfileId) -> Option<Tunnel> {
         self.tunnels
             .remove(profile_id)

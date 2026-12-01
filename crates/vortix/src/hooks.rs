@@ -179,6 +179,7 @@ mod runner {
             self.receiver.try_recv()
         }
 
+        #[cfg(test)]
         #[must_use]
         pub fn resubscribe(&self) -> Self {
             Self {

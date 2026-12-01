@@ -594,7 +594,7 @@ where
 {
     let host = tokens.next()?.to_string();
     let port = match tokens.next() {
-        Some(p) => p.parse::<u16>().ok()?,
+        Some(p) => p.parse::<std::num::NonZeroU16>().ok()?.get(),
         None => 1194,
     };
     let proto = tokens.next().map(str::to_string);
@@ -1101,12 +1101,29 @@ mod tests {
     }
 
     #[test]
+    fn a_remote_port_outside_1_to_65535_is_refused() {
+        for port in ["0", "65536", "https"] {
+            let text = format!("client\ndev tun\nremote vpn.example.com {port}\n");
+            assert!(
+                matches!(
+                    parse_ovpn_conf(&text),
+                    Err(ParseError::MalformedField {
+                        field: "remote",
+                        ..
+                    })
+                ),
+                "{port}"
+            );
+        }
+        assert!(parse_ovpn_conf("client\ndev tun\nremote vpn.example.com\n").is_ok());
+    }
+
+    #[test]
     fn the_first_cipher_directive_is_reported() {
         let parsed = parse_ovpn_conf("client\ncipher AES-128-CBC\ncipher BF-CBC\n").unwrap();
         assert_eq!(parsed.cipher.as_deref(), Some("AES-128-CBC"));
     }
 
-    /// Vortix routes on the tunnel device, which is wrong for a layer-2 TAP
     /// A profile line that makes root `OpenVPN` write a file is refused, and the
     /// message names the line so the user can fix the file themselves.
     #[test]
@@ -1151,6 +1168,7 @@ mod tests {
         }
     }
 
+    /// Vortix routes on the tunnel device, which is wrong for a layer-2 TAP
     /// (the host would ARP for every destination), so TAP is refused.
     #[test]
     fn tap_profiles_are_refused_with_a_reason() {
@@ -1164,6 +1182,7 @@ mod tests {
         }
         assert!(parse_ovpn_conf("client\ndev tun\n").is_ok());
     }
+
     #[test]
     fn a_pull_filter_openvpn_would_refuse_is_refused() {
         for line in [
