@@ -497,29 +497,26 @@ fn import_from_directory(
     let mut imported = Vec::new();
     let mut failed = 0;
 
-    match std::fs::read_dir(dir_path) {
-        Ok(entries) => {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.is_file() && crate::profile::has_profile_extension(&path) {
-                    match import_profile_via_control(&path, config, config_dir) {
-                        Ok(profile) => {
-                            if matches!(mode, OutputMode::Human) {
-                                println!("  ✓ {}", profile.name);
-                            }
-                            imported.push(ImportData {
-                                name: profile.name,
-                                protocol: format!("{}", profile.protocol),
-                                location: profile.location,
-                                config_path: profile.config_path.to_string_lossy().to_string(),
-                            });
+    match crate::profile::importable_profile_paths(dir_path) {
+        Ok(paths) => {
+            for path in paths {
+                match import_profile_via_control(&path, config, config_dir) {
+                    Ok(profile) => {
+                        if matches!(mode, OutputMode::Human) {
+                            println!("  ✓ {}", profile.name);
                         }
-                        Err(e) => {
-                            if matches!(mode, OutputMode::Human) {
-                                eprintln!("  ✗ {} - {}", path.display(), e);
-                            }
-                            failed += 1;
+                        imported.push(ImportData {
+                            name: profile.name,
+                            protocol: format!("{}", profile.protocol),
+                            location: profile.location,
+                            config_path: profile.config_path.to_string_lossy().to_string(),
+                        });
+                    }
+                    Err(e) => {
+                        if matches!(mode, OutputMode::Human) {
+                            eprintln!("  ✗ {} - {}", path.display(), e);
                         }
+                        failed += 1;
                     }
                 }
             }

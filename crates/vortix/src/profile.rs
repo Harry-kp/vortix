@@ -326,6 +326,23 @@ pub fn has_profile_extension(path: &std::path::Path) -> bool {
     }
 }
 
+/// The profile files directly in `dir_path`, in name order.
+///
+/// # Errors
+///
+/// Returns the error reading the directory.
+pub fn importable_profile_paths(
+    dir_path: &std::path::Path,
+) -> std::io::Result<Vec<std::path::PathBuf>> {
+    let mut paths = std::fs::read_dir(dir_path)?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.is_file() && has_profile_extension(path))
+        .collect::<Vec<_>>();
+    paths.sort();
+    Ok(paths)
+}
+
 /// What a `.conf` file's syntax says it is: `WireGuard` sections, `OpenVPN`
 /// directives, or both (which nothing can connect, so it is refused).
 /// A file with neither reads as `WireGuard`; its parser then names what is

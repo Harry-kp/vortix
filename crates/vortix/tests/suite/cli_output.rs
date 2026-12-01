@@ -68,6 +68,24 @@ fn a_profile_name_with_a_line_break_is_refused() {
 }
 
 #[test]
+fn a_folder_imports_in_name_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = tempfile::tempdir().unwrap();
+    let names = ["e", "b", "d", "a", "c", "f"];
+    for name in names {
+        let body = "client\ndev tun\nproto udp\nremote 192.0.2.1 1194\n";
+        std::fs::write(source.path().join(format!("{name}.ovpn")), body).unwrap();
+    }
+    let out = vortix(dir.path(), &["import", source.path().to_str().unwrap()]);
+    assert!(out.status.success(), "{out:?}");
+    let printed: Vec<String> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("✓ ").map(str::to_string))
+        .collect();
+    assert_eq!(printed, ["a", "b", "c", "d", "e", "f"]);
+}
+
+#[test]
 fn status_watch_into_a_pipe_prints_a_line_per_update() {
     use std::io::Read as _;
     let dir = tempfile::tempdir().unwrap();

@@ -8,16 +8,6 @@ use crate::constants;
 use crate::profile::ProfileId;
 use crate::profile::ProtocolKind;
 
-fn importable_profile_paths(dir_path: &Path) -> std::io::Result<Vec<std::path::PathBuf>> {
-    let mut paths = std::fs::read_dir(dir_path)?
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| path.is_file() && crate::profile::has_profile_extension(path))
-        .collect::<Vec<_>>();
-    paths.sort();
-    Ok(paths)
-}
-
 impl App {
     /// Select row `index`, clamped to the list and none when it is empty. Another
     /// profile's routes start at the top.
@@ -335,7 +325,7 @@ impl App {
         let mut imported = 0;
         let mut failed = 0;
 
-        match importable_profile_paths(dir_path) {
+        match crate::profile::importable_profile_paths(dir_path) {
             Ok(paths) => {
                 for path in paths {
                     if self.import_single_file(&path).is_some() {
