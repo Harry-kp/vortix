@@ -297,7 +297,7 @@ pub const SYNTHWAVE: Theme = Theme {
     row_selected_fg: Color::Rgb(34, 211, 238),
 
     key_hint: Color::Rgb(6, 182, 212),
-    key_hint_desc: Color::DarkGray,
+    key_hint_desc: Color::Rgb(128, 140, 162),
     separator: Color::Rgb(76, 86, 106),
 
     toast_info: Color::Rgb(136, 192, 208),
@@ -674,7 +674,7 @@ mod tests {
                 row_selected_bg: Color::Rgb(40, 55, 75),
                 row_selected_fg: Color::Rgb(34, 211, 238),
                 key_hint: Color::Rgb(6, 182, 212),
-                key_hint_desc: Color::DarkGray,
+                key_hint_desc: Color::Rgb(128, 140, 162),
                 separator: Color::Rgb(76, 86, 106),
                 toast_info: Color::Rgb(136, 192, 208),
                 toast_success: Color::Rgb(163, 190, 140),
@@ -743,9 +743,14 @@ mod tests {
             );
         }
 
-        // Synthwave is frozen to the legacy rendered palette, including two
-        // terminal-defined ANSI colors. New fixed palettes meet the stricter
-        // contrast contract independently.
+        // Synthwave keeps its legacy palette, with one terminal-defined ANSI
+        // color (`inactive`); only its key hints are held to the contract.
+        assert_contrast(
+            ThemeChoice::Synthwave,
+            SYNTHWAVE.key_hint_desc,
+            SYNTHWAVE.panel_bg,
+            4.5,
+        );
         let choices = [
             ThemeChoice::CatppuccinMocha,
             ThemeChoice::Dracula,
