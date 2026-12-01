@@ -369,6 +369,16 @@ pub fn load_handshake(
     }))
 }
 
+/// The receipt of a profile's process Vortix started earlier, if its
+/// custodian still runs it.
+#[must_use]
+pub fn running(profile_id: &ProfileId) -> Option<CustodianHandshake> {
+    let custody = load_handshake(profile_id).ok()??;
+    remote_status(&custody.identity)
+        .unwrap_or(false)
+        .then_some(custody)
+}
+
 /// Prove that an observed protocol PID is contained by this custodian's
 /// private process group. The guardian itself is not a protocol process.
 pub(crate) fn contains_protocol_pid(

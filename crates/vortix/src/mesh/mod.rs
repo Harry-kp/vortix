@@ -718,7 +718,7 @@ pub fn observe(
     driver: MeshDriver,
     profile_id: &ProfileId,
 ) -> Option<crate::control::scanner::ActiveSession> {
-    let custody = running_owner(profile_id)?;
+    let custody = crate::process::custodian::running(profile_id)?;
     let socket = driver.socket(profile_id);
     let cli = binary(driver.slug()).ok();
     let mut session = cli
@@ -804,16 +804,6 @@ pub fn can_forget(driver: MeshDriver, profile_id: &ProfileId) -> bool {
 /// Known not to exist; a directory this user cannot read may hide it.
 fn absent(path: &Path) -> bool {
     matches!(std::fs::symlink_metadata(path), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
-}
-
-/// The custodian's receipt for a daemon Vortix started earlier, if it is still
-/// running.
-#[must_use]
-pub fn running_owner(profile_id: &ProfileId) -> Option<crate::process::CustodianHandshake> {
-    let custody = crate::process::custodian::load_handshake(profile_id).ok()??;
-    crate::process::custodian::remote_status(&custody.identity)
-        .unwrap_or(false)
-        .then_some(custody)
 }
 
 /// A daemon listens on this socket; a file left by a crash does not count.

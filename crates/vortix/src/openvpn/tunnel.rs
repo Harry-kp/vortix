@@ -833,34 +833,7 @@ impl OvpnTunnel {
             crate::config::owned_file::create_user_dir(parent)?;
         }
 
-        // Refuse double-up: if the pidfile records a live daemon, a second
-        // spawn would orphan it (--writepid last-write-wins clobbers the
-        // record `down` uses for teardown). Dead-pid files fall through to
-        // the stale cleanup below.
-        if let Ok(content) = std::fs::read_to_string(&pid_path) {
-            if let Some(existing_pid) = content
-                .trim()
-                .parse::<u32>()
-                .ok()
-                .and_then(|p| libc::pid_t::try_from(p).ok())
-            {
-                // SAFETY: kill(pid, 0) is a pure existence probe — no signal
-                // delivered, no buffers. Same invariant analysis as the
-                // SIGTERM teardown below. EPERM means the process exists but
-                // is owned elsewhere — treat as alive (refuse the spawn).
-                #[allow(unsafe_code)]
-                let rc = unsafe { libc::kill(existing_pid, 0) };
-                let alive =
-                    rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
-                if alive {
-                    return Err(TunnelError::Subprocess(format!(
-                        "OpenVPN for '{}' is already running (pid {existing_pid}) — \
-                         disconnect it first with `vortix down`",
-                        profile.display_name
-                    )));
-                }
-            }
-        }
+        refuse_double_up(&profile.id, &profile.display_name)?;
 
         // Stale-file cleanup from any previous run. The log is replaced, not
         // removed: created here as the user, so the root daemon's `--log`
@@ -1083,6 +1056,20 @@ impl OvpnTunnel {
         }
         self.cleanup_run_artifacts(handle);
         Ok(())
+    }
+}
+
+/// A second daemon for a running profile would truncate its log and
+/// clobber its run files; only a live custodian says one runs, since the pid
+/// file outlives a crash or a reboot and its pid may since belong to anything.
+fn refuse_double_up(profile_id: &ProfileId, display_name: &str) -> Result<(), TunnelError> {
+    match crate::process::custodian::running(profile_id) {
+        Some(custody) => Err(TunnelError::Subprocess(format!(
+            "OpenVPN for '{display_name}' is already running (pid {}) — \
+             disconnect it first with `vortix down`",
+            custody.pid
+        ))),
+        None => Ok(()),
     }
 }
 
@@ -1583,6 +1570,17 @@ mod tests {
             ),
             OvpnDnsEvidence::Unavailable { .. }
         ));
+    }
+
+    /// The pid file lives in the config dir and outlives a reboot or a crash;
+    /// a pid reused since by another process is not a running `OpenVPN`.
+    #[test]
+    fn a_stale_pid_file_does_not_refuse_a_connect() {
+        let temp = tempfile::tempdir().unwrap();
+        let pid = temp.path().join("corp.pid");
+        std::fs::write(&pid, std::process::id().to_string()).unwrap();
+        let id = ProfileId::generate().unwrap();
+        refuse_double_up(&id, "corp").unwrap();
     }
 
     #[test]

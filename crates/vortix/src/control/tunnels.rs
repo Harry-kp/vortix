@@ -293,7 +293,7 @@ pub fn adopt(
             Ok(Some(Live { kind, handle }))
         }
         ProtocolKind::Mesh(_) => {
-            let Some(custody) = crate::mesh::running_owner(&profile.id) else {
+            let Some(custody) = crate::process::custodian::running(&profile.id) else {
                 return Ok(None);
             };
             let handle = TunnelHandle {
