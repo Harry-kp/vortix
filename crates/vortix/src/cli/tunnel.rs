@@ -366,7 +366,8 @@ pub(super) fn handle_down(
             .find(|profile| profile.name == name)
             .map(|profile| profile.id.clone())
     });
-    if targets.is_empty() {
+    let held = releases_held_block(&live, profile_filter);
+    if targets.is_empty() && !held {
         // Idempotent: already disconnected = success.
         let data = DownData {
             state: "disconnected".into(),
@@ -425,7 +426,11 @@ pub(super) fn handle_down(
     };
     match mode {
         OutputMode::Human => {
-            if disconnected.is_empty() {
+            if disconnected.is_empty() && held {
+                println!(
+                    "Already disconnected; released the kill switch block, traffic flows again"
+                );
+            } else if disconnected.is_empty() {
                 println!("Already disconnected");
             } else if disconnected.len() == 1 {
                 println!("Disconnected {}", disconnected[0]);
@@ -448,6 +453,13 @@ pub(super) fn handle_down(
         OutputMode::Quiet => {}
     }
     0
+}
+
+/// A `block-on-drop` block held with no tunnel up, which only a disconnect-all releases.
+fn releases_held_block(live: &crate::control::Snapshot, profile_filter: Option<&str>) -> bool {
+    profile_filter.is_none()
+        && live.kill_switch == crate::control::killswitch::KillSwitchMode::Auto
+        && live.kill_switch_state == crate::control::killswitch::KillSwitchState::Blocking
 }
 
 #[allow(clippy::too_many_lines)]
@@ -658,6 +670,20 @@ mod tests {
             connect_operation_timeout_secs(None, crate::profile::ProtocolKind::OpenVpn, &config),
             32
         );
+    }
+
+    #[test]
+    fn down_without_a_profile_releases_a_held_block() {
+        use crate::control::killswitch::{KillSwitchMode, KillSwitchState};
+        let mut live = crate::control::Snapshot {
+            kill_switch: KillSwitchMode::Auto,
+            kill_switch_state: KillSwitchState::Blocking,
+            ..crate::control::Snapshot::default()
+        };
+        assert!(releases_held_block(&live, None));
+        assert!(!releases_held_block(&live, Some("work")));
+        live.kill_switch = KillSwitchMode::AlwaysOn;
+        assert!(!releases_held_block(&live, None));
     }
 
     #[test]
