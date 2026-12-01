@@ -792,6 +792,7 @@ fn handle_update(mode: OutputMode) {
             "homebrew" => "run: brew upgrade vortix".to_string(),
             "built from source" => "pull and rebuild the checkout".to_string(),
             "npm" => "run: npm install -g @harry-kp/vortix@latest".to_string(),
+            "shell installer" => "run the installer again: curl --proto '=https' --tlsv1.2 -LsSf https://github.com/Harry-kp/vortix/releases/latest/download/vortix-installer.sh | sh".to_string(),
             "binary" => {
                 "download the latest release: https://github.com/Harry-kp/vortix/releases/latest"
                     .to_string()

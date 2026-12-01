@@ -322,9 +322,10 @@ vortix completions fish > ~/.config/fish/completions/vortix.fish
 No install channel installs completions yet, so run these after installing, and again after an
 upgrade that adds commands or flags.
 
-`update` works only for a copy in `~/.cargo/bin` (Cargo or the shell installer). For any other
-install it exits 1 and names the right way, such as `brew upgrade vortix`,
-`npm install -g @harry-kp/vortix@latest` or the latest release's download page.
+`update` works only for a copy Cargo installed (`cargo install`). For any other install,
+including the shell installer, it exits 1 and names the right way, such as running the installer
+again, `brew upgrade vortix`, `npm install -g @harry-kp/vortix@latest` or the latest release's
+download page.
 
 ## JSON and exit codes
 

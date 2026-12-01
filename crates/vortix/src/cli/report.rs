@@ -216,12 +216,27 @@ fn persisted_killswitch_summary(
 // ── Install method detection ────────────────────────────────────────────────
 
 pub(crate) fn detect_install_method() -> String {
-    let exe = match std::env::current_exe() {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(_) => return "unknown".to_string(),
-    };
+    // Canonical, so a `/usr/local/bin` link to `~/.cargo/bin` names the real install.
+    match std::env::current_exe().and_then(std::fs::canonicalize) {
+        Ok(exe) => install_method(&exe).to_string(),
+        Err(_) => "unknown".to_string(),
+    }
+}
 
-    install_method_from_path(&exe).to_string()
+/// The shell installer also writes to `~/.cargo/bin`, but only Cargo lists
+/// the crate in that Cargo home's `.crates.toml`.
+fn install_method(exe: &Path) -> &'static str {
+    let method = install_method_from_path(&exe.to_string_lossy());
+    let cargo_lists_vortix = exe
+        .parent()
+        .and_then(Path::parent)
+        .and_then(|home| std::fs::read_to_string(home.join(".crates.toml")).ok())
+        .is_some_and(|installed| installed.contains("\"vortix "));
+    if method == "cargo install" && !cargo_lists_vortix {
+        "shell installer"
+    } else {
+        method
+    }
 }
 
 /// Determine install method from an executable path string.
@@ -764,6 +779,21 @@ mod tests {
             install_method_from_path("/some/random/path/vortix"),
             "binary"
         );
+    }
+
+    #[test]
+    fn a_cargo_home_binary_is_a_cargo_install_only_if_cargo_lists_it() {
+        let home = tempfile::tempdir().unwrap();
+        let bin = home.path().join(".cargo/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let exe = bin.join("vortix");
+        assert_eq!(install_method(&exe), "shell installer");
+        std::fs::write(
+            home.path().join(".cargo/.crates.toml"),
+            "[v1]\n\"vortix 0.6.0 (registry+https://github.com/rust-lang/crates.io-index)\" = [\"vortix\"]\n",
+        )
+        .unwrap();
+        assert_eq!(install_method(&exe), "cargo install");
     }
 
     #[test]
