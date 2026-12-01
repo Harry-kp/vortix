@@ -34,6 +34,11 @@ Reporters are credited in the release notes unless they prefer not to be.
   and so are OpenVPN lines that make it write a file (`status`, `log`, `writepid` and similar) or
   open a `management` interface, since root OpenVPN could overwrite or remove any file through them. [Hooks](docs/configuration.md#hooks)
   run as the invoking user, never root, from an absolute path without a shell.
+- **Profiles cannot read root's files.** An OpenVPN profile's credentials file (`auth-user-pass`,
+  or the third argument of `http-proxy` or `socks-proxy`) is refused at connect unless the invoking
+  user could read it by its owner, group and other permission bits, directories above it
+  included; supplementary groups do not count. Root OpenVPN would otherwise send any file, such as
+  `/etc/shadow`, to the server the profile names.
 - **Your files stay yours.** Everything under `~/.config/vortix` is owned by the invoking user
   and private (`0600` files, `0700` directories), also under `sudo`. Writes are atomic and never
   follow symlinks.

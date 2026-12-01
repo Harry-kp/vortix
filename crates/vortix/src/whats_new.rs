@@ -108,7 +108,7 @@ pub const RELEASES: &[Release] = &[
             os: Os::Any,
             when: When::Always,
             title: "If a profile no longer connects, fix the line its message names",
-            why: "Vortix now refuses OpenVPN lines that write files or run commands as root, and OpenVPN or WireGuard lines it cannot read. Edit the file, then delete the profile and import it again. Skip this if every profile connects.",
+            why: "Vortix now refuses OpenVPN lines that write files or run commands as root or read credentials only root can read, and OpenVPN or WireGuard lines it cannot read. Edit the file, then delete the profile and import it again. Skip this if every profile connects.",
             commands: &[],
         }],
         highlights: &["`vortix down` with nothing connected also lifts a block-on-drop block."],

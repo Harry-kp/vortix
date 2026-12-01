@@ -17,6 +17,8 @@ does not connect, and its message names the line:
 - An OpenVPN `remote` whose port is not 1 to 65535, and a `pull-filter` that is not
   `pull-filter accept|ignore|reject "text"`.
 - A WireGuard `AllowedIPs` entry or `Endpoint` that does not parse; 0.6.0 skipped it.
+- An OpenVPN `auth-user-pass`, `http-proxy` or `socks-proxy` credentials file you cannot read
+  yourself (only root can); move it to a file you own.
 
 Edit the original file, then replace the profile (replace `NAME` and the path):
 

@@ -22,7 +22,7 @@ use tracing::{debug, info, warn};
 
 use crate::openvpn::management::ManagementAuthError;
 use crate::openvpn::parser::{
-    dns_setting, option_words, parse_ovpn_conf, parse_ovpn_file, DnsSetting,
+    credential_files, dns_setting, option_words, parse_ovpn_conf, parse_ovpn_file, DnsSetting,
 };
 use crate::openvpn::push::latest_completed_push_options;
 
@@ -76,7 +76,42 @@ fn sanitize_managed_config(text: &str) -> Result<String, TunnelError> {
 
 fn validate_managed_config(path: &Path) -> Result<String, TunnelError> {
     let body = std::fs::read_to_string(path)?;
-    sanitize_managed_config(&body)
+    let sanitized = sanitize_managed_config(&body)?;
+    // OpenVPN runs as root, so a profile could otherwise send any file to its server.
+    let cwd = std::env::current_dir()?;
+    let (uid, gid) = crate::config::owned_file::invoking_owner(path.parent().unwrap_or(&cwd))?;
+    for (directive, file) in credential_files(&body) {
+        let Ok(real) = std::fs::canonicalize(cwd.join(&file)) else {
+            continue; // OpenVPN reports a missing file itself.
+        };
+        if !user_can_read(&real, uid, gid) {
+            return Err(TunnelError::Subprocess(format!(
+                "This profile's `{directive}` line reads credentials from {}, which only root can read. Vortix runs OpenVPN as root, so that line could send a protected file to the VPN server: point it at a file you can read, or delete it, then import the profile again.",
+                file.display()
+            )));
+        }
+    }
+    Ok(sanitized)
+}
+
+/// Whether `uid`/`gid` may read `path` and search every directory above it,
+/// by mode bits; supplementary groups are not consulted, so a file shared only
+/// through one is refused.
+fn user_can_read(path: &Path, uid: u32, gid: u32) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    let allows = |path: &Path, bit: u32| {
+        std::fs::metadata(path).is_ok_and(|meta| {
+            let shift = if meta.uid() == uid {
+                6
+            } else if meta.gid() == gid {
+                3
+            } else {
+                0
+            };
+            (meta.mode() >> shift) & bit != 0
+        })
+    };
+    uid == 0 || allows(path, 0o4) && path.ancestors().skip(1).all(|dir| allows(dir, 0o1))
 }
 
 fn resolve_managed_endpoints(profile: &Profile, text: &str) -> Result<String, TunnelError> {
@@ -1094,6 +1129,60 @@ mod tests {
     fn test_tunnel(run_dir: PathBuf) -> OvpnTunnel {
         let auth_dir = run_dir.join("auth");
         OvpnTunnel::new(run_dir, auth_dir, DEFAULT_OVPN_VERBOSITY, 30)
+    }
+
+    #[test]
+    fn credential_files_only_root_can_read_are_refused() {
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+        // The per-user temp dir is closed to others; /tmp is open to all.
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let file = dir.path().join("creds.txt");
+        std::fs::write(&file, "user\npass\n").unwrap();
+        let meta = std::fs::metadata(&file).unwrap();
+        let (me, my_group, stranger) = (meta.uid(), meta.gid(), meta.uid() + 1);
+        let chmod = |mode| std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode));
+
+        chmod(0o600).unwrap();
+        assert!(user_can_read(&file, me, my_group));
+        assert!(!user_can_read(&file, stranger, my_group + 1));
+        assert!(user_can_read(&file, 0, 0));
+        chmod(0o044).unwrap();
+        assert!(
+            !user_can_read(&file, me, my_group),
+            "owner bits decide for the owner"
+        );
+        chmod(0o604).unwrap();
+        let set_dir =
+            |mode| std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(mode));
+        set_dir(0o711).unwrap();
+        assert!(user_can_read(&file, stranger, my_group + 1));
+        chmod(0o640).unwrap();
+        assert!(user_can_read(&file, stranger, my_group));
+        assert!(!user_can_read(&file, stranger, my_group + 1));
+        chmod(0o604).unwrap();
+        set_dir(0o700).unwrap();
+        assert!(
+            !user_can_read(&file, stranger, my_group + 1),
+            "a closed directory hides it"
+        );
+
+        let root_only = ["/etc/shadow", "/etc/master.passwd"]
+            .into_iter()
+            .find(|path| Path::new(path).exists())
+            .unwrap();
+        let profile = dir.path().join("p.ovpn");
+        std::fs::write(&profile, format!("client\nauth-user-pass {root_only}\n")).unwrap();
+        let error = validate_managed_config(&profile).unwrap_err().to_string();
+        assert!(
+            error.contains(root_only) && error.contains("only root can read"),
+            "{error}"
+        );
+        std::fs::write(
+            &profile,
+            format!("client\nauth-user-pass {}\n", file.display()),
+        )
+        .unwrap();
+        assert!(validate_managed_config(&profile).is_ok());
     }
 
     #[test]

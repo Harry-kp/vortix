@@ -130,6 +130,10 @@ dashboard's Logs panel (`f` until the title names the profile).
 - `OpenVPN requested an unsupported interactive challenge`: the server asks for a dynamic
   (CRV1) or push challenge, or the profile's key needs a passphrase. Vortix answers only a
   `static-challenge` one-time code; a saved password is kept.
+- ``This profile's `auth-user-pass` line reads credentials from …, which only root can read``
+  (or `http-proxy`, `socks-proxy`): point the line at a file you own and can read, then import the
+  profile again. A file you can read only through a supplementary group is refused too. See
+  [SECURITY.md](../SECURITY.md).
 - TLS timeout: the server is unreachable, or the certificates or protocol do not match.
 - Connected but no traffic: the server's pushed routes, forwarding or NAT.
 - ``OpenVPN `pull-filter` must be …`` at import: write `pull-filter accept|ignore|reject "text"`, with

@@ -4,6 +4,7 @@
 
 use std::collections::BTreeSet;
 use std::net::{IpAddr, Ipv6Addr};
+use std::path::PathBuf;
 use std::str::FromStr;
 
 use crate::openvpn::routes::{
@@ -498,6 +499,39 @@ fn forbidden_directive(tokens: &[String]) -> Option<String> {
     })
 }
 
+/// The files `OpenVPN` reads a username and password from and sends on, with
+/// the directive naming each. `OpenVPN` reads them after every `cd` line has
+/// run, so each is joined onto the final directory.
+pub(crate) fn credential_files(text: &str) -> Vec<(String, PathBuf)> {
+    let mut dir = PathBuf::new();
+    let mut files = Vec::new();
+    for line in text.lines() {
+        let Some(tokens) = effective_option_tokens(line, 16) else {
+            continue;
+        };
+        let Some((first, arguments)) = tokens.split_first() else {
+            continue;
+        };
+        let directive = first.trim_start_matches('-').to_ascii_lowercase();
+        let file = match directive.as_str() {
+            "cd" => {
+                dir = dir.join(arguments.first().map_or("", String::as_str));
+                continue;
+            }
+            "auth-user-pass" => arguments.first(),
+            "http-proxy" | "socks-proxy" => arguments.get(2),
+            _ => None,
+        };
+        if let Some(file) = file.filter(|f| !matches!(f.as_str(), "stdin" | "auto" | "auto-nct")) {
+            files.push((directive, PathBuf::from(file)));
+        }
+    }
+    files
+        .into_iter()
+        .map(|(directive, file)| (directive, dir.join(file)))
+        .collect()
+}
+
 /// Return the option tokens `OpenVPN` dispatches after dequoting aliases.
 fn effective_option_tokens(line: &str, limit: usize) -> Option<Vec<String>> {
     let mut tokens = openvpn_option_tokens(line, limit.saturating_add(2))?;
@@ -686,6 +720,18 @@ pub(super) fn merge_redirect_gateways(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn credential_files_follow_the_final_cd() {
+        let text = "auth-user-pass creds\ncd /etc\nhttp-proxy p 8080 shadow basic\nsocks-proxy s 1080 stdin\nauth-user-pass\n";
+        assert_eq!(
+            credential_files(text),
+            vec![
+                ("auth-user-pass".to_string(), PathBuf::from("/etc/creds")),
+                ("http-proxy".to_string(), PathBuf::from("/etc/shadow")),
+            ]
+        );
+    }
 
     #[test]
     fn needs_credentials_reads_the_file_and_fails_closed_to_false() {
