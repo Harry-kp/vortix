@@ -164,8 +164,13 @@ pub fn parse_ovpn_conf(text: &str) -> Result<OvpnParsedProfile, ParseError> {
             continue;
         }
 
-        reject_privileged_directive(line)?;
-
+        // OpenVPN reads at most 16 words of a line, `setenv opt` included.
+        if let Some(message) = effective_option_tokens(line, 14)
+            .as_deref()
+            .and_then(forbidden_directive)
+        {
+            return Err(ParseError::Unsupported(message));
+        }
         let Some(tokens) = effective_option_tokens(line, 128) else {
             continue;
         };
@@ -183,30 +188,6 @@ pub fn parse_ovpn_conf(text: &str) -> Result<OvpnParsedProfile, ParseError> {
                 "OpenVPN TAP (`dev tap`) is not supported: Vortix routes on a layer-3 tunnel device. Use `dev tun`.".into(),
             ));
         }
-        // OpenVPN runs as root, so a path here can overwrite any file.
-        if matches!(
-            directive.as_str(),
-            "status"
-                | "log"
-                | "log-append"
-                | "writepid"
-                | "replay-persist"
-                | "ifconfig-pool-persist"
-                | "genkey"
-                | "tls-export-cert"
-        ) {
-            let target = arguments.join(" ");
-            return Err(ParseError::Unsupported(format!(
-                "This profile tells OpenVPN to write a file: `{directive} {target}`. Vortix runs OpenVPN as root, so that line could overwrite any file on this computer. Vortix keeps OpenVPN's log itself: delete that line from the file, then import it again."
-            )));
-        }
-        if directive == "management" {
-            let target = arguments.join(" ");
-            return Err(ParseError::Unsupported(format!(
-                "This profile opens an OpenVPN control interface: `management {target}`. Vortix runs OpenVPN as root and controls it itself, so that line could remove any file on this computer or let another program steer the tunnel: delete that line from the file, then import it again."
-            )));
-        }
-
         match directive.as_str() {
             "auth-user-pass" => {
                 profile.interactive_auth = tokens.next().is_none();
@@ -443,46 +424,78 @@ where
     Some(metric)
 }
 
-fn is_forbidden_privileged_directive(directive: &str) -> bool {
-    const FORBIDDEN: &[&str] = &[
-        "daemon",
-        "config",
-        "include",
-        "plugin",
-        "up",
-        "down",
-        "route-up",
-        "route-pre-down",
-        "ipchange",
-        "client-connect",
-        "client-connect-deferred",
-        "client-disconnect",
-        "client-crresponse",
-        "dns-updown",
-        "learn-address",
-        "tls-verify",
-        "tls-crypt-v2-verify",
-        "auth-user-pass-verify",
-        "iproute",
-        "engine",
-        "providers",
-        "pkcs11-providers",
-    ];
-    FORBIDDEN
-        .iter()
-        .any(|forbidden| directive.eq_ignore_ascii_case(forbidden))
+/// Why root `OpenVPN` must not act on a directive.
+enum Forbidden {
+    RunsCode,
+    WritesFile,
+    Controls,
 }
 
-/// Return the privileged directive that `OpenVPN` would effectively parse.
-///
-/// `OpenVPN` dequotes option tokens before dispatch and treats `setenv opt X`
-/// as though `X` were the directive. Inspecting only the first whitespace
-/// token therefore leaves privileged aliases such as `"up"` and
-/// `setenv opt plugin` unchecked.
-fn forbidden_effective_directive(line: &str) -> Option<String> {
-    let tokens = effective_option_tokens(line, 3)?;
-    let directive = tokens.first()?.trim_start_matches('-');
-    is_forbidden_privileged_directive(directive).then(|| directive.to_ascii_lowercase())
+/// Every directive Vortix refuses, by why.
+const FORBIDDEN: &[(Forbidden, &[&str])] = &[
+    (
+        Forbidden::RunsCode,
+        &[
+            "daemon",
+            "config",
+            "include",
+            "plugin",
+            "up",
+            "down",
+            "route-up",
+            "route-pre-down",
+            "ipchange",
+            "client-connect",
+            "client-connect-deferred",
+            "client-disconnect",
+            "client-crresponse",
+            "dns-updown",
+            "learn-address",
+            "tls-verify",
+            "tls-crypt-v2-verify",
+            "auth-user-pass-verify",
+            "iproute",
+            "engine",
+            "providers",
+            "pkcs11-providers",
+        ],
+    ),
+    (
+        Forbidden::WritesFile,
+        &[
+            "status",
+            "log",
+            "log-append",
+            "writepid",
+            "replay-persist",
+            "ifconfig-pool-persist",
+            "genkey",
+            "tls-export-cert",
+        ],
+    ),
+    (Forbidden::Controls, &["management"]),
+];
+
+/// Why a profile line is refused, from the words `OpenVPN` would dispatch.
+fn forbidden_directive(tokens: &[String]) -> Option<String> {
+    let (first, arguments) = tokens.split_first()?;
+    let directive = first.trim_start_matches('-').to_ascii_lowercase();
+    let (why, _) = FORBIDDEN
+        .iter()
+        .find(|(_, names)| names.contains(&directive.as_str()))?;
+    let line = format!("{directive} {}", arguments.join(" "));
+    let line = line.trim_end();
+    Some(match why {
+        Forbidden::RunsCode => format!(
+            "OpenVPN `{directive}` privileged directive is not allowed: Vortix never runs profile commands as root or loads profile-selected crypto providers; migrate lifecycle automation to a global hook using an absolute executable plus argv"
+        ),
+        Forbidden::WritesFile => format!(
+            "This profile tells OpenVPN to write a file: `{line}`. Vortix runs OpenVPN as root, so that line could overwrite any file on this computer. Vortix keeps OpenVPN's log itself: delete that line from the file, then import it again."
+        ),
+        Forbidden::Controls => format!(
+            "This profile opens an OpenVPN control interface: `{line}`. Vortix runs OpenVPN as root and controls it itself, so that line could remove any file on this computer or let another program steer the tunnel: delete that line from the file, then import it again."
+        ),
+    })
 }
 
 /// Return the option tokens `OpenVPN` dispatches after dequoting aliases.
@@ -561,15 +574,6 @@ fn openvpn_option_tokens(line: &str, limit: usize) -> Option<Vec<String>> {
         }
     }
     (state == State::Initial).then_some(tokens)
-}
-
-fn reject_privileged_directive(line: &str) -> Result<(), ParseError> {
-    if let Some(directive) = forbidden_effective_directive(line) {
-        return Err(ParseError::Unsupported(format!(
-            "OpenVPN `{directive}` privileged directive is not allowed: Vortix never runs profile commands as root or loads profile-selected crypto providers; migrate lifecycle automation to a global hook using an absolute executable plus argv"
-        )));
-    }
-    Ok(())
 }
 
 fn parse_static_challenge_tokens<'a, I>(tokens: &mut I) -> Option<StaticChallenge>
@@ -1114,6 +1118,8 @@ mod tests {
             "setenv opt status /etc/shadow",
             "genkey secret /etc/sudoers.d/x",
             "tls-export-cert /etc",
+            // OpenVPN stops at 16 words, so it never sees the unclosed quote.
+            "status /etc/x 1 2 3 4 5 6 7 8 9 10 11 12 13 14 \"open",
         ] {
             let text = format!("client\ndev tun\nremote 192.0.2.1 1194\n{line}\n");
             let Err(ParseError::Unsupported(message)) = parse_ovpn_conf(&text) else {
