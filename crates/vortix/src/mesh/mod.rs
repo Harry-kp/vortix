@@ -594,6 +594,7 @@ impl MeshTunnel {
             custody,
             &driver.log_path(&profile.id),
         )?;
+        let budget = self.remaining()?;
         // A fresh daemon may not report that it needs a login, so the key goes
         // with every connect; a registered device logs in by its own key.
         let key_file = settings
@@ -607,7 +608,6 @@ impl MeshTunnel {
             driver.up(settings, key_file.as_deref()),
         );
         // A sign-in gets its own window; anything else keeps the connect's.
-        let budget = self.remaining()?;
         up.timeout = Some(budget.max(LOGIN_WAIT));
         let (lines, printed) = std::sync::mpsc::channel();
         up.stdout_lines = Some(lines);
