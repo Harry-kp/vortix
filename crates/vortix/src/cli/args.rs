@@ -229,7 +229,7 @@ pub enum Commands {
     #[command(long_about = IMPORT_HELP)]
     Import {
         /// A .conf, .ovpn or .netbird file, a directory, an http(s) URL, or netbird
-        #[arg(value_hint = ValueHint::AnyPath, required = true, num_args = 1..=2)]
+        #[arg(value_hint = ValueHint::AnyPath, required = true, num_args = 1..)]
         file: Vec<String>,
     },
 
@@ -460,7 +460,7 @@ mod tests {
             super::import_input(&file).as_deref(),
             Some("netbird https://nb.example.com")
         );
-        let two_files = parse(&["vortix", "import", "a.conf", "b.conf"]);
+        let two_files = parse(&["vortix", "import", "a.conf", "b.conf", "c.conf"]);
         let Some(Commands::Import { file }) = two_files.command else {
             panic!("expected Import");
         };

@@ -63,7 +63,10 @@ pub fn handle_command(
         Commands::Import { file } => {
             let Some(input) = crate::cli::args::import_input(file) else {
                 use clap::CommandFactory;
-                crate::cli::output::exit_usage_error(&crate::cli::args::Args::command().error(
+                let mut cli = crate::cli::args::Args::command();
+                cli.build();
+                let mut import = cli.find_subcommand("import").cloned().unwrap_or(cli);
+                crate::cli::output::exit_usage_error(&import.error(
                     clap::error::ErrorKind::TooManyValues,
                     "import takes one path (a folder adds every profile in it), or netbird and a server",
                 ))
