@@ -136,6 +136,9 @@ vortix rename work work-eu
 vortix delete work-eu --yes
 ```
 
+`delete` asks `[y/N]` without `--yes`; answering no exits with code 1. Under `--json` or `-q` it
+never prompts, so it refuses without `--yes` (error code `usage`, exit code 2).
+
 Import copies the profile into the config directory; later edits to the source file do not
 apply until you import it again. A profile is named after its file; a name may not start with
 `.`, start or end with a space, or contain `/`, `\`, `..` or a control character such as a line
@@ -352,7 +355,7 @@ is connected, otherwise `null`.
 |---|---|
 | 0 | Success |
 | 1 | General error |
-| 2 | Needs root, or a mistyped command line |
+| 2 | Needs root, a mistyped command line, or `delete` under `--json`/`-q` without `--yes` |
 | 3 | Profile not found |
 | 4 | State conflict (a conflicting tunnel, another Vortix running, a tunnel Vortix did not start, a second NetBird network or the NetBird app's own service, a profile name already taken, or renaming or deleting a connected profile) |
 | 5 | Missing dependency (WireGuard tools, `openvpn`, `netbird`, or on Linux `resolvconf`/`systemd-resolved`) |

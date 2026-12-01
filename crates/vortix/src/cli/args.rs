@@ -265,7 +265,7 @@ pub enum Commands {
     /// EXAMPLES:
     ///     vortix delete old-vpn                 Delete with confirmation
     ///     vortix delete old-vpn --yes           Delete without prompting
-    ///     vortix delete old-vpn --json          JSON result
+    ///     vortix delete old-vpn --yes --json    JSON result (--json and -q need --yes)
     #[command(visible_alias = "rm")]
     #[command(verbatim_doc_comment)]
     Delete {

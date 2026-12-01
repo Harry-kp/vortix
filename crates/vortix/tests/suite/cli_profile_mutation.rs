@@ -63,3 +63,46 @@ fn cli_rename_and_delete_keep_profile_inventory_coherent_across_processes() {
     assert!(after_delete.list().unwrap().is_empty());
     assert!(after_delete.get(&profile_id).is_err());
 }
+
+#[test]
+fn cli_delete_without_yes_refuses_unattended_and_fails_when_declined() {
+    let config_dir = tempfile::tempdir().unwrap();
+    let profiles_dir = config_dir.path().join("profiles");
+    let store = FsProfileStore::new(profiles_dir.clone());
+    let profile = Profile::new(
+        ProfileId::parse("66".repeat(32)).unwrap(),
+        "corp",
+        ProtocolKind::OpenVpn,
+        profiles_dir.join("corp.conf"),
+    );
+    store
+        .insert(&profile, b"client\ndev tun\nremote 1.2.3.4 1194\n")
+        .unwrap();
+
+    let quiet = run_vortix(config_dir.path(), &["delete", "corp"]);
+    assert_eq!(quiet.status.code(), Some(2));
+
+    let json = Command::new(env!("CARGO_BIN_EXE_vortix"))
+        .arg("--config-dir")
+        .arg(config_dir.path())
+        .args(["--json", "delete", "corp"])
+        .output()
+        .unwrap();
+    assert_eq!(json.status.code(), Some(2));
+    let body: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(body["error"]["code"], "usage");
+
+    let mut declined = Command::new(env!("CARGO_BIN_EXE_vortix"))
+        .arg("--config-dir")
+        .arg(config_dir.path())
+        .args(["delete", "corp"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(&mut declined.stdin.take().unwrap(), b"n\n").unwrap();
+    assert_eq!(declined.wait().unwrap().code(), Some(1));
+
+    assert_eq!(FsProfileStore::new(profiles_dir).list().unwrap().len(), 1);
+}

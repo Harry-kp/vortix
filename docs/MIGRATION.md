@@ -24,6 +24,9 @@ Edit the original file, then replace the profile (replace `NAME` and the path):
 vortix delete NAME --yes && vortix import ./NAME.ovpn
 ```
 
+`vortix delete NAME` under `--json` or `-q` no longer deletes without asking: add `--yes` to
+scripts that relied on it.
+
 ## Upgrading from 0.4.3 to 0.5.0
 
 0.5.0 manages tunnels and the kill switch differently from 0.4.3. Anything

@@ -687,6 +687,31 @@ pub(super) fn require_profile_inactive(
     }
 }
 
+/// Asks before a delete; `--json` and `-q` cannot prompt, so they exit with an error.
+fn confirm_delete(profile_name: &str, mode: OutputMode) -> bool {
+    if mode != OutputMode::Human {
+        print_error_and_exit(
+            mode,
+            "delete",
+            CliError {
+                code: "usage",
+                message: format!(
+                    "Refusing to delete '{profile_name}' without --yes: --json and --quiet do not prompt"
+                ),
+                hint: Some(format!(
+                    "Re-run with: {}",
+                    crate::cli::output::vortix_command(&["delete", profile_name, "--yes"])
+                )),
+            },
+            ExitCode::PermissionDenied,
+        );
+    }
+    eprint!("Delete profile '{profile_name}'? [y/N] ");
+    let _ = std::io::Write::flush(&mut std::io::stderr());
+    let mut input = String::new();
+    std::io::stdin().read_line(&mut input).is_ok() && input.trim().eq_ignore_ascii_case("y")
+}
+
 pub(super) fn handle_delete(
     profile_name: &str,
     yes: bool,
@@ -723,17 +748,9 @@ pub(super) fn handle_delete(
         }
     }
 
-    if !yes && !matches!(mode, OutputMode::Json | OutputMode::Quiet) {
-        use std::io::Write;
-        eprint!("Delete profile '{profile_name}'? [y/N] ");
-        let _ = std::io::stderr().flush();
-        let mut input = String::new();
-        if std::io::stdin().read_line(&mut input).is_err()
-            || !input.trim().eq_ignore_ascii_case("y")
-        {
-            eprintln!("Cancelled");
-            return 0;
-        }
+    if !yes && !confirm_delete(profile_name, mode) {
+        eprintln!("Cancelled");
+        return ExitCode::GeneralError.code();
     }
 
     // Profile mutation shares the same cross-process lifecycle authority as
