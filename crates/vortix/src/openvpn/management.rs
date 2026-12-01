@@ -72,13 +72,11 @@ pub(crate) fn authenticate(
                 return Err(ManagementAuthError::UnsupportedChallenge);
             }
             send_credentials(&mut writer, username, password, None, deadline)?;
-        } else if event.starts_with(">PASSWORD:Verification Failed") && event.contains("['TEMP") {
-            return Err(ManagementAuthError::TemporarilyRefused);
-        } else if event.starts_with(">PASSWORD:Verification Failed") && event.contains("['CRV1:") {
-            // A dynamic challenge, not a rejection.
-            return Err(ManagementAuthError::UnsupportedChallenge);
-        } else if event.starts_with(">PASSWORD:Verification Failed") {
-            return Err(ManagementAuthError::AuthenticationRejected);
+        } else if let Some(failure) = event.strip_prefix(">PASSWORD:Verification Failed") {
+            return Err(failure
+                .split_once("['")
+                .and_then(|(_, reason)| refusal_not_rejection(reason))
+                .unwrap_or(ManagementAuthError::AuthenticationRejected));
         } else if event.starts_with(">PASSWORD:Need '")
             || event.starts_with(">NEED-STR:")
             || event.starts_with(">INFOMSG:CR_TEXT:")
@@ -155,6 +153,18 @@ fn send_credentials(
         )),
     };
     send(writer, password_command.as_str(), deadline)
+}
+
+/// `OpenVPN` retries a TEMP refusal and a CRV1 reason is a dynamic challenge;
+/// neither is a verdict on the password.
+pub(crate) fn refusal_not_rejection(reason: &str) -> Option<ManagementAuthError> {
+    if reason.starts_with("TEMP") {
+        Some(ManagementAuthError::TemporarilyRefused)
+    } else if reason.starts_with("CRV1:") {
+        Some(ManagementAuthError::UnsupportedChallenge)
+    } else {
+        None
+    }
 }
 
 fn send(writer: &mut UnixStream, line: &str, deadline: Instant) -> Result<(), ManagementAuthError> {

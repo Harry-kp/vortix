@@ -485,11 +485,7 @@ fn check_openvpn_process(
             iface_authoritative = true;
         }
     }
-    if let Some((iface, mtu, internal_ip)) = tun_device(
-        tun_devices,
-        &detected_iface,
-        crate::wireguard::WgTunnel::interface_exists,
-    ) {
+    if let Some((iface, mtu, internal_ip)) = tun_device(tun_devices, &detected_iface) {
         detected_iface.clone_from(iface);
         session.details.interface.clone_from(iface);
         session.details.mtu.clone_from(mtu);
@@ -549,10 +545,11 @@ fn check_openvpn_process(
 fn tun_device<'a>(
     devices: &'a [(String, String, String)],
     detected: &str,
-    mut is_wireguard: impl FnMut(&str) -> bool,
 ) -> Option<&'a (String, String, String)> {
     if detected.is_empty() {
-        devices.iter().find(|(iface, _, _)| !is_wireguard(iface))
+        devices
+            .iter()
+            .find(|(iface, _, _)| !crate::wireguard::WgTunnel::interface_exists(iface))
     } else {
         devices.iter().find(|(iface, _, _)| iface == detected)
     }
@@ -656,17 +653,20 @@ mod tests {
     fn a_known_openvpn_device_asks_wireguard_nothing() {
         let device = |name: &str| (name.to_string(), "1500".to_string(), "10.8.0.2".to_string());
         let devices = [device("utun4"), device("utun5"), device("utun6")];
-        let mut asked = Vec::new();
-        let mut is_wireguard = |iface: &str| {
-            asked.push(iface.to_string());
-            iface == "utun4"
-        };
+        let runner = crate::process::MockRunner::new();
+        runner.expect(
+            crate::process::mock::SpecMatcher::ExactProgram("wg".into()),
+            crate::process::mock::ScriptedOutcome::Failure("No such device".into()),
+        );
 
-        let known = tun_device(&devices, "utun6", &mut is_wireguard);
-        assert_eq!(known.map(|found| found.0.as_str()), Some("utun6"));
-        let guessed = tun_device(&devices, "", &mut is_wireguard);
-        assert_eq!(guessed.map(|found| found.0.as_str()), Some("utun5"));
-        assert_eq!(asked, ["utun4", "utun5"]);
+        crate::process::with_runner(&runner, || {
+            let known = tun_device(&devices, "utun6");
+            assert_eq!(known.map(|found| found.0.as_str()), Some("utun6"));
+            assert!(runner.invocations().is_empty());
+            let guessed = tun_device(&devices, "");
+            assert_eq!(guessed.map(|found| found.0.as_str()), Some("utun4"));
+        });
+        assert_eq!(runner.invocations().len(), 1);
     }
 
     /// Without root a running mesh network cannot be seen, so a scan that

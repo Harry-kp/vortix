@@ -215,13 +215,10 @@ pub fn parse_wg_conf(text: &str) -> Result<WgParsedProfile, ParseError> {
                             if entry.is_empty() {
                                 continue;
                             }
-                            let host = |ip: std::net::IpAddr| {
-                                Cidr::new(ip, if ip.is_ipv4() { 32 } else { 128 })
-                            };
                             let Some(cidr) = entry
                                 .parse::<Cidr>()
                                 .ok()
-                                .or_else(|| entry.parse().ok().and_then(host))
+                                .or_else(|| entry.parse().ok().map(Cidr::host))
                             else {
                                 return Err(ParseError::MalformedField {
                                     field: "AllowedIPs",

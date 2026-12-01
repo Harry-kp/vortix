@@ -714,11 +714,6 @@ fn save_state_at(
     active_tunnels: Vec<PersistedTunnelInfo>,
     emergency_release_fence: bool,
 ) -> Result<()> {
-    // Ensure parent directory exists
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-
     let legacy_state = if state == KillSwitchState::Degraded {
         KillSwitchState::Armed
     } else {
@@ -734,26 +729,28 @@ fn save_state_at(
         vpn_server_ip: None,
         active_tunnels,
         emergency_release_fence,
-        enable_token: stored_enable_token(path),
+        enable_token: read_persisted(path).and_then(|stored| stored.enable_token),
     };
-
-    let content = serde_json::to_string_pretty(&persisted).map_err(io::Error::other)?;
-
-    atomic_write(path, content.as_bytes())?;
-    Ok(())
+    write_persisted(path, &persisted)
 }
 
-fn stored_enable_token(path: &std::path::Path) -> Option<u64> {
-    let content = fs::read_to_string(path).ok()?;
-    serde_json::from_str::<PersistedState>(&content)
-        .ok()?
-        .enable_token
+fn read_persisted(path: &std::path::Path) -> Option<PersistedState> {
+    serde_json::from_str(&fs::read_to_string(path).ok()?).ok()
+}
+
+fn write_persisted(path: &std::path::Path, persisted: &PersistedState) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let content = serde_json::to_string_pretty(persisted).map_err(io::Error::other)?;
+    atomic_write(path, content.as_bytes())?;
+    Ok(())
 }
 
 /// The firewall enable reference recorded in the state file, if any.
 #[must_use]
 pub fn enable_token() -> Option<u64> {
-    stored_enable_token(&get_state_path()?)
+    read_persisted(&get_state_path()?)?.enable_token
 }
 
 /// Record or clear the firewall enable reference, keeping the rest of the record.
@@ -770,27 +767,19 @@ pub fn set_enable_token(token: Option<u64>) -> Result<()> {
 
 fn set_enable_token_at(path: &std::path::Path, token: Option<u64>) -> Result<()> {
     // An unreadable record is replaced, as every save replaces it.
-    let mut persisted = fs::read_to_string(path)
-        .ok()
-        .and_then(|content| serde_json::from_str::<PersistedState>(&content).ok())
-        .unwrap_or(PersistedState {
-            schema_version: PERSISTED_STATE_SCHEMA_V2,
-            mode: KillSwitchMode::default(),
-            state: KillSwitchState::default(),
-            effective_state: None,
-            vpn_interface: None,
-            vpn_server_ip: None,
-            active_tunnels: Vec::new(),
-            emergency_release_fence: false,
-            enable_token: None,
-        });
+    let mut persisted = read_persisted(path).unwrap_or(PersistedState {
+        schema_version: PERSISTED_STATE_SCHEMA_V2,
+        mode: KillSwitchMode::default(),
+        state: KillSwitchState::default(),
+        effective_state: None,
+        vpn_interface: None,
+        vpn_server_ip: None,
+        active_tunnels: Vec::new(),
+        emergency_release_fence: false,
+        enable_token: None,
+    });
     persisted.enable_token = token;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let content = serde_json::to_string_pretty(&persisted).map_err(io::Error::other)?;
-    atomic_write(path, content.as_bytes())?;
-    Ok(())
+    write_persisted(path, &persisted)
 }
 
 fn active_from_persisted(active: &[PersistedTunnelInfo]) -> Option<Vec<ActiveTunnelInfo>> {
@@ -1209,20 +1198,21 @@ mod tests {
             )
             .unwrap();
         };
+        let token = || read_persisted(&path).and_then(|stored| stored.enable_token);
         save(false);
-        assert_eq!(stored_enable_token(&path), None);
+        assert_eq!(token(), None);
 
         set_enable_token_at(&path, Some(18_446_744_073_709_551_000)).unwrap();
         save(false);
         save(true);
-        assert_eq!(stored_enable_token(&path), Some(18_446_744_073_709_551_000));
+        assert_eq!(token(), Some(18_446_744_073_709_551_000));
         let record: PersistedState =
             serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         assert!(record.emergency_release_fence);
         assert_eq!(record.mode, KillSwitchMode::AlwaysOn);
 
         set_enable_token_at(&path, None).unwrap();
-        assert_eq!(stored_enable_token(&path), None);
+        assert_eq!(token(), None);
         assert!(!fs::read_to_string(&path).unwrap().contains("enable_token"));
     }
 

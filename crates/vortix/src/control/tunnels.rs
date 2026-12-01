@@ -121,11 +121,13 @@ pub fn start(
     }
     let wireguard = profile.protocol == ProtocolKind::WireGuard;
     if wireguard {
-        ownership.mark_starting(&profile.id).map_err(|error| {
-            StartError::Failed(format!(
-                "WireGuard ownership could not be recorded: {error}"
-            ))
-        })?;
+        ownership
+            .mark_starting(&profile.id, std::process::id())
+            .map_err(|error| {
+                StartError::Failed(format!(
+                    "WireGuard ownership could not be recorded: {error}"
+                ))
+            })?;
     }
     let mut kind =
         TunnelKind::new(profile.protocol, settings).for_start(generation, context, credentials);

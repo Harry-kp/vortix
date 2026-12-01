@@ -564,31 +564,11 @@ pub(crate) fn text_window(path: &str, cursor: usize, max_width: usize) -> (Strin
             left_budget,
         ),
         cursor_text,
-        prefix_window(&characters[after_start..], right_budget),
+        truncate_to_width(
+            &characters[after_start..].iter().collect::<String>(),
+            right_budget,
+        ),
     )
-}
-
-fn prefix_window(characters: &[char], budget: usize) -> String {
-    let mut width = 0;
-    let mut end = 0;
-    for (index, character) in characters.iter().enumerate() {
-        let character_width = display_character(*character).width().unwrap_or(1);
-        let ellipsis = usize::from(index + 1 < characters.len());
-        if width + character_width + ellipsis > budget {
-            break;
-        }
-        width += character_width;
-        end = index + 1;
-    }
-    let mut output = characters[..end]
-        .iter()
-        .copied()
-        .map(display_character)
-        .collect::<String>();
-    if end < characters.len() && budget > 0 {
-        output.push('…');
-    }
-    output
 }
 
 #[cfg(test)]

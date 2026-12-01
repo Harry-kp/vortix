@@ -639,12 +639,7 @@ fn poll_log_until_ready(
         if start.elapsed() > Duration::from_secs(OVPN_HEALTH_CHECK_DELAY_SECS) {
             if let Ok(content) = std::fs::read_to_string(pid_path) {
                 if let Ok(pid) = content.trim().parse::<u32>() {
-                    let alive = crate::process::run(CommandSpec::oneshot(
-                        "kill",
-                        vec!["-0".into(), pid.to_string()],
-                    ))
-                    .is_ok_and(|o| o.success());
-                    if !alive {
+                    if !crate::process::is_running(pid) {
                         let log = read_log(log_path).unwrap_or_default();
                         let last_lines = tail_lines(&log, OVPN_ERROR_LOG_TAIL_LINES);
                         return Err(TunnelError::DaemonExited(format!(
@@ -684,15 +679,9 @@ fn poll_log_until_ready(
                         let reason = error_line
                             .split_once("AUTH_FAILED")
                             .map_or("", |(_, reason)| reason.trim_start_matches(',').trim());
-                        // OpenVPN retries a TEMP refusal; neither is a verdict on the password.
-                        let not_rejected = if reason.starts_with("TEMP") {
-                            Some(ManagementAuthError::TemporarilyRefused)
-                        } else if reason.starts_with("CRV1:") {
-                            Some(ManagementAuthError::UnsupportedChallenge)
-                        } else {
-                            None
-                        };
-                        if let Some(error) = not_rejected {
+                        if let Some(error) =
+                            crate::openvpn::management::refusal_not_rejection(reason)
+                        {
                             return Err(TunnelError::Subprocess(error.to_string()));
                         }
                         return Err(TunnelError::AuthFailed(reason.to_string()));

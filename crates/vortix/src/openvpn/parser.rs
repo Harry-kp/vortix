@@ -292,20 +292,13 @@ pub(super) fn dns_setting<'a>(
 }
 
 fn parse_pull_filter(arguments: &[String]) -> Result<(bool, String), ParseError> {
-    let [action, text] = arguments else {
-        return Err(pull_filter_error());
-    };
-    match action.as_str() {
-        "accept" => Ok((true, text.clone())),
-        "ignore" | "reject" => Ok((false, text.clone())),
-        _ => Err(pull_filter_error()),
+    match arguments {
+        [action, text] if action == "accept" => Ok((true, text.clone())),
+        [action, text] if action == "ignore" || action == "reject" => Ok((false, text.clone())),
+        _ => Err(ParseError::Unsupported(
+            "OpenVPN `pull-filter` must be `pull-filter accept|ignore|reject \"text\"`: quote text that has spaces".into(),
+        )),
     }
-}
-
-fn pull_filter_error() -> ParseError {
-    ParseError::Unsupported(
-        "OpenVPN `pull-filter` must be `pull-filter accept|ignore|reject \"text\"`: quote text that has spaces".into(),
-    )
 }
 
 fn apply_route_directive<'a, I>(

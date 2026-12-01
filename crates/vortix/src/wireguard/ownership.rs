@@ -272,12 +272,8 @@ impl TunnelOwnershipStore {
         }
     }
 
-    /// Record that this process is about to start `profile_id`.
-    pub fn mark_starting(&self, profile_id: &ProfileId) -> Result<(), OwnershipError> {
-        self.write_starting(profile_id, std::process::id())
-    }
-
-    fn write_starting(&self, profile_id: &ProfileId, pid: u32) -> Result<(), OwnershipError> {
+    /// Record that process `pid` is about to start `profile_id`.
+    pub fn mark_starting(&self, profile_id: &ProfileId, pid: u32) -> Result<(), OwnershipError> {
         let record = StartingRecord {
             boot_scope: self.boot_scope.clone(),
             owner_uid: self.owner_uid,
@@ -659,10 +655,10 @@ mod tests {
         let store = TunnelOwnershipStore::new(&root, uid(), uid(), "boot-a").unwrap();
         let profile = ProfileId::new("corp");
         assert!(!store.left_by_dead_run(&profile), "no marker");
-        store.mark_starting(&profile).unwrap();
+        store.mark_starting(&profile, std::process::id()).unwrap();
         assert!(!store.left_by_dead_run(&profile), "this process is alive");
         let dead = u32::try_from(i32::MAX).unwrap();
-        store.write_starting(&profile, dead).unwrap();
+        store.mark_starting(&profile, dead).unwrap();
         assert!(store.left_by_dead_run(&profile));
         let next_boot = TunnelOwnershipStore::new(&root, uid(), uid(), "boot-b").unwrap();
         assert!(!next_boot.left_by_dead_run(&profile));

@@ -823,30 +823,13 @@ impl App {
             return;
         }
         self.last_logged_network_quality = quality;
-        match quality {
-            QualityLevel::Unknown => {
-                self.log_as(
-                    logger::LogLevel::Warning,
-                    "NET",
-                    "Network quality unavailable",
-                );
-            }
-            QualityLevel::Excellent => self.log("NET: Network quality: excellent"),
-            QualityLevel::Fair => {
-                self.log_as(
-                    logger::LogLevel::Warning,
-                    "NET",
-                    "Network quality degraded: fair",
-                );
-            }
-            QualityLevel::Poor => {
-                self.log_as(
-                    logger::LogLevel::Warning,
-                    "NET",
-                    "Network quality degraded: poor",
-                );
-            }
-        }
+        let warning = match quality {
+            QualityLevel::Excellent => return self.log("NET: Network quality: excellent"),
+            QualityLevel::Unknown => "Network quality unavailable",
+            QualityLevel::Fair => "Network quality degraded: fair",
+            QualityLevel::Poor => "Network quality degraded: poor",
+        };
+        self.log_as(logger::LogLevel::Warning, "NET", warning);
     }
 
     // Removed by the state-authority rework: `scanner_promote_to_connected`. The scanner can no

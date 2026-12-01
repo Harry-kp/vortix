@@ -131,19 +131,13 @@ fn render_zoomed(frame: &mut Frame, app: &mut App) {
     match panel {
         FocusedPanel::Sidebar => sidebar::render(frame, app, zoom_area),
         FocusedPanel::ConnectionDetails => {
-            render_animated_panel(frame, app, &panel, zoom_area, |f, a, r| {
-                connection_details::render(f, a, r);
-            });
+            render_animated_panel(frame, app, &panel, zoom_area, connection_details::render);
         }
         FocusedPanel::Chart => {
-            render_animated_panel(frame, app, &panel, zoom_area, |f, a, r| {
-                chart::render(f, a, r);
-            });
+            render_animated_panel(frame, app, &panel, zoom_area, chart::render);
         }
         FocusedPanel::Security => {
-            render_animated_panel(frame, app, &panel, zoom_area, |f, a, r| {
-                security::render(f, a, r);
-            });
+            render_animated_panel(frame, app, &panel, zoom_area, security::render);
         }
         FocusedPanel::Logs => logs::render(frame, app, zoom_area),
     }
