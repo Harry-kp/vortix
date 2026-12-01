@@ -452,6 +452,7 @@ fn print_import_success(
             println!("  Protocol:  {}", profile.protocol);
             println!("  Location:  {}", profile.location);
             println!("  Config:    {}", profile.config_path.display());
+            let mut signs_in = false;
             if let crate::profile::ProtocolKind::Mesh(driver) = profile.protocol {
                 if crate::mesh::app_running(driver) {
                     let [stop, uninstall] = crate::mesh::stop_commands(driver);
@@ -460,20 +461,20 @@ fn print_import_success(
                     );
                     println!("Turn it off so Vortix runs your network: {stop} && {uninstall}");
                 }
-                let signs_in = std::fs::read_to_string(&profile.config_path)
+                signs_in = std::fs::read_to_string(&profile.config_path)
                     .ok()
                     .and_then(|text| crate::mesh::MeshProfile::parse(&text).ok())
                     .is_some_and(|mesh| mesh.auth_key.is_none() && mesh.identity.is_none());
-                println!(
-                    "\nNext: {}{}",
-                    super::output::sudo_command(&["up", &profile.name]),
-                    if signs_in {
-                        "  (it shows a link to sign in)"
-                    } else {
-                        ""
-                    }
-                );
             }
+            println!(
+                "\nNext: {}{}",
+                super::output::sudo_command(&["up", &profile.name]),
+                if signs_in {
+                    "  (it shows a link to sign in)"
+                } else {
+                    ""
+                }
+            );
         }
         OutputMode::Json => print_success(
             mode,

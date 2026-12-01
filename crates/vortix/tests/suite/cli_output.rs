@@ -68,6 +68,21 @@ fn a_profile_name_with_a_line_break_is_refused() {
 }
 
 #[test]
+fn importing_a_profile_says_how_to_connect_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = tempfile::tempdir().unwrap();
+    let file = source.path().join("work.ovpn");
+    std::fs::write(&file, "client\ndev tun\nproto udp\nremote 192.0.2.1 1194\n").unwrap();
+    let out = vortix(dir.path(), &["import", file.to_str().unwrap()]);
+    assert!(out.status.success(), "{out:?}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("Next: sudo vortix") && stdout.contains("up work"),
+        "{stdout}"
+    );
+}
+
+#[test]
 fn a_folder_imports_every_profile_in_name_order() {
     let dir = tempfile::tempdir().unwrap();
     let source = tempfile::tempdir().unwrap();
