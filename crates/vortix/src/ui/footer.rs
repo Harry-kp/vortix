@@ -43,6 +43,9 @@ pub fn render_dashboard(frame: &mut Frame, app: &App, area: Rect) {
     let mut context_hints = Vec::new();
 
     match &app.focused_panel {
+        crate::app::FocusedPanel::Sidebar if app.runtime.profiles.is_empty() => {
+            context_hints.push(("i", "Add VPN"));
+        }
         crate::app::FocusedPanel::Sidebar => {
             let connection_action = focused_profile_action(focused_state);
             context_hints.extend_from_slice(&[
@@ -300,6 +303,25 @@ mod tests {
             .map(ratatui::buffer::Cell::symbol)
             .collect();
         assert!(text.contains("i Add VPN"), "{text}");
+    }
+
+    #[test]
+    fn with_no_profiles_the_sidebar_footer_offers_only_add_a_vpn() {
+        let app = App::new_test();
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 1)).expect("terminal");
+        terminal
+            .draw(|frame| render_dashboard(frame, &app, frame.area()))
+            .expect("footer");
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect();
+        assert!(text.contains("i Add VPN"), "{text}");
+        assert!(!text.contains("Connect"), "{text}");
     }
 
     #[test]
