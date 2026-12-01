@@ -245,7 +245,7 @@ fn install_method_from_path(exe: &str) -> &'static str {
         "npm"
     } else if exe.contains("/.cargo/bin/") {
         "cargo install"
-    } else if exe.contains("/opt/homebrew/") || exe.contains("/usr/local/Cellar/") {
+    } else if exe.contains("/opt/homebrew/") || exe.contains("/Cellar/") {
         "homebrew"
     } else if exe.contains("/nix/store/") {
         "nix"
@@ -779,6 +779,10 @@ mod tests {
         );
         assert_eq!(
             install_method_from_path("/usr/local/Cellar/vortix/0.1/bin/vortix"),
+            "homebrew"
+        );
+        assert_eq!(
+            install_method_from_path("/home/linuxbrew/.linuxbrew/Cellar/vortix/0.1/bin/vortix"),
             "homebrew"
         );
         assert_eq!(
