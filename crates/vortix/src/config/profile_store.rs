@@ -441,7 +441,7 @@ impl FsProfileStore {
         let mut intent: RenameIntent =
             toml::from_str(&text).map_err(|error| ProfileStoreError::MalformedSidecar {
                 path: path.clone(),
-                detail: format!("malformed rename intent: {error}"),
+                detail: format!("malformed pending rename: {error}"),
             })?;
         self.validate_rename_intent(&intent)?;
         self.resume_rename(&mut intent)
@@ -463,7 +463,7 @@ impl FsProfileStore {
             != Path::new(&intent.new_config_file).extension()
         {
             return Err(ProfileStoreError::InvalidName(
-                "rename intent changes config type".to_string(),
+                "pending rename changes config type".to_string(),
             ));
         }
         let old_sidecar = self.sidecar_path(&intent.old_name);
@@ -491,7 +491,7 @@ impl FsProfileStore {
                     } else {
                         new_sidecar
                     },
-                    detail: "rename intent does not match sidecar identity".to_string(),
+                    detail: "pending rename does not match the profile's identity".to_string(),
                 });
             }
         }
@@ -525,7 +525,7 @@ impl FsProfileStore {
             if sidecar.profile_id != intent.profile_id.as_str() {
                 return Err(ProfileStoreError::MalformedSidecar {
                     path: new_sidecar.clone(),
-                    detail: "rename intent ID does not match sidecar".to_string(),
+                    detail: "pending rename ID does not match the profile".to_string(),
                 });
             }
             sidecar.display_name.clone_from(&intent.new_name);
@@ -588,7 +588,7 @@ impl FsProfileStore {
         let mut intent: InsertIntent =
             toml::from_str(&text).map_err(|error| ProfileStoreError::MalformedSidecar {
                 path: path.clone(),
-                detail: format!("malformed insert intent: {error}"),
+                detail: format!("malformed pending import: {error}"),
             })?;
         Self::validate_name(&intent.display_name)?;
         validate_config_basename(&intent.config_file, &intent.display_name)?;
@@ -655,7 +655,7 @@ impl FsProfileStore {
         let mut intent: DeleteIntent =
             toml::from_str(&text).map_err(|error| ProfileStoreError::MalformedSidecar {
                 path: path.clone(),
-                detail: format!("malformed delete intent: {error}"),
+                detail: format!("malformed pending delete: {error}"),
             })?;
         Self::validate_name(&intent.display_name)?;
         validate_config_basename(&intent.config_file, &intent.display_name)?;
@@ -675,7 +675,7 @@ impl FsProfileStore {
             {
                 return Err(ProfileStoreError::MalformedSidecar {
                     path: sidecar_path,
-                    detail: "delete intent does not match sidecar identity".to_string(),
+                    detail: "pending delete does not match the profile's identity".to_string(),
                 });
             }
         }

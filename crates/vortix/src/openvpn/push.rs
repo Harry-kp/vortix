@@ -57,13 +57,13 @@ pub(crate) enum PushReplySelectionError {
 pub(crate) enum PushedRouteEvidenceError {
     #[error(transparent)]
     Selection(#[from] PushReplySelectionError),
-    #[error("OpenVPN PUSH_REPLY contained malformed route evidence")]
+    #[error("OpenVPN PUSH_REPLY contained a malformed route")]
     MalformedRoute,
     #[error("OpenVPN PUSH_REPLY contained unsupported redirect-gateway flags")]
     MalformedRedirect,
-    #[error("OpenVPN PUSH_REPLY contained malformed route-gateway evidence")]
+    #[error("OpenVPN PUSH_REPLY contained a malformed route-gateway")]
     MalformedGateway,
-    #[error("OpenVPN PUSH_REPLY route count exceeds the canonical bound")]
+    #[error("OpenVPN PUSH_REPLY has more routes than Vortix accepts")]
     CollectionLimit,
 }
 
@@ -71,7 +71,7 @@ pub(crate) enum PushedRouteEvidenceError {
 pub(crate) enum SelectedRemoteEvidenceError {
     #[error(transparent)]
     Selection(#[from] PushReplySelectionError),
-    #[error("OpenVPN log contained malformed selected-remote evidence")]
+    #[error("OpenVPN log names its server in a form Vortix cannot read")]
     MalformedRemote,
 }
 
@@ -83,9 +83,9 @@ pub(crate) enum OpenVpnRouteEvidenceError {
     Pushed(#[from] PushedRouteEvidenceError),
     #[error(transparent)]
     SelectedRemote(#[from] SelectedRemoteEvidenceError),
-    #[error("OpenVPN route evidence was truncated before a PUSH_REPLY was retained")]
+    #[error("OpenVPN log was cut short before its PUSH_REPLY")]
     Truncated,
-    #[error("OpenVPN route evidence is invalid")]
+    #[error("OpenVPN routes are invalid")]
     Invalid,
 }
 

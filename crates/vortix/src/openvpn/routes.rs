@@ -19,7 +19,7 @@ pub enum OpenVpnRouteError {
     InvalidCidr,
     #[error("more than {MAX_ROUTES} OpenVPN routes")]
     TooManyRoutes,
-    #[error("OpenVPN route evidence is inconsistent")]
+    #[error("OpenVPN routes are inconsistent")]
     InvalidEvidence,
 }
 

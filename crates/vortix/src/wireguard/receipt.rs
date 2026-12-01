@@ -73,7 +73,7 @@ pub fn issue(
     if generation == 0 || handshake.generation != generation {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
-            "WireGuard receipt requires exact non-zero generation evidence",
+            "WireGuard connection record needs the non-zero number of this connect",
         ));
     }
     let receipt = ManagedWireGuardReceipt {

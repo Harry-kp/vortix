@@ -149,7 +149,7 @@ impl DnsPolicyAdapter for LinuxDns {
             return degraded(
                 desired.generation,
                 previous_effective,
-                "Linux DNS ownership ledger is unavailable".into(),
+                "Linux DNS ownership record is unavailable".into(),
             );
         };
         engine.apply(
@@ -166,7 +166,7 @@ impl DnsPolicyAdapter for LinuxDns {
         _effective: &DnsEffectiveState,
     ) -> Result<(), Vec<String>> {
         let Ok(mut engine) = policy_engine().lock() else {
-            return Err(vec!["Linux DNS ownership ledger is unavailable".into()]);
+            return Err(vec!["Linux DNS ownership record is unavailable".into()]);
         };
         engine.verify_policy(selected_backend(), desired)
     }

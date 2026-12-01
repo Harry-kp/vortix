@@ -36,7 +36,7 @@ pub enum OwnershipError {
     UnsafePath,
     #[error("tunnel ownership record is missing")]
     Missing,
-    #[error("tunnel ownership record is stale or does not match current evidence")]
+    #[error("tunnel ownership record is stale or does not match the running tunnel")]
     Stale,
     #[error("tunnel ownership record exceeds its fixed bound")]
     Capacity,

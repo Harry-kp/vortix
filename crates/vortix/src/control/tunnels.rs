@@ -263,7 +263,7 @@ pub fn adopt(
             };
             let kind = TunnelKind::new(ProtocolKind::OpenVpn, settings);
             let TunnelKind::OpenVpn(openvpn) = &kind else {
-                return Err("OpenVPN adoption built the wrong adapter".into());
+                return Err("reattaching OpenVPN built the wrong adapter".into());
             };
             let evidence = openvpn
                 .requested_runtime_evidence(profile)
@@ -331,7 +331,7 @@ fn record_wireguard(
     let handshake = handle
         .handshake
         .clone()
-        .ok_or("WireGuard came up without handshake evidence")?;
+        .ok_or("WireGuard came up without a handshake")?;
     let teardown = handle
         .teardown_config
         .clone()
@@ -360,7 +360,7 @@ fn record_wireguard(
         handle.probe_receipts.clone(),
     )
     .map(|_| ())
-    .map_err(|error| format!("WireGuard receipt could not be recorded: {error}"))
+    .map_err(|error| format!("WireGuard connection record could not be saved: {error}"))
 }
 
 fn route_claims(evidence: &OpenVpnRouteEvidence) -> BTreeSet<Cidr> {
@@ -511,12 +511,12 @@ pub(crate) fn openvpn_owner(
     session: &crate::control::scanner::ActiveSession,
 ) -> Result<Option<OpenVpnOwner>, String> {
     let Some(custody) = crate::process::custodian::load_handshake(profile_id)
-        .map_err(|error| format!("OpenVPN ownership receipt rejected: {error}"))?
+        .map_err(|error| format!("OpenVPN ownership record rejected: {error}"))?
     else {
         return Ok(None);
     };
     let alive = crate::process::custodian::remote_status(&custody.identity)
-        .map_err(|error| format!("OpenVPN custodian status failed: {error}"))?;
+        .map_err(|error| format!("OpenVPN process status failed: {error}"))?;
     if !alive {
         return Ok(None);
     }
@@ -527,9 +527,7 @@ pub(crate) fn openvpn_owner(
     if !crate::process::custodian::contains_protocol_pid(&custody, scanner_pid)
         .map_err(|error| format!("OpenVPN process-group ownership check failed: {error}"))?
     {
-        return Err(
-            "OpenVPN scanner PID is not contained by the authenticated custodian group".into(),
-        );
+        return Err("the running OpenVPN process is not one Vortix started".into());
     }
     Ok(Some(OpenVpnOwner {
         custody,

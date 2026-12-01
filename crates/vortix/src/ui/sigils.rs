@@ -178,7 +178,7 @@ pub const CATALOG: &[Sigil] = &[
         id: SigilId::Handshaking,
         glyph: "\u{25d0}",
         label: "Handshaking (WireGuard)",
-        description: "WireGuard waits for current-attempt peer evidence and cleans up after the configured handshake timeout.",
+        description: "WireGuard waits for the server's first handshake and gives up after the configured handshake timeout.",
         color: warning_color,
         bold: false,
         dim: false,

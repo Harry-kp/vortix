@@ -387,7 +387,7 @@ impl DnsPolicyCoordinator {
             self.effective = rollback;
             self.runtime_authority = previous_authority;
             self.mark_persistence_failure(format!(
-                "persist DNS effective receipt: {error}; platform rollback attempted"
+                "save the DNS record: {error}; DNS changes were rolled back"
             ));
             let _ = persist(self);
             return Err(DnsPolicyError::Persistence(error.to_string()));

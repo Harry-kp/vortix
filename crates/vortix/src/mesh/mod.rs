@@ -552,7 +552,7 @@ impl MeshTunnel {
             vec![socket.clone()],
             None,
         )
-        .map_err(|error| TunnelError::Subprocess(format!("{name} custody: {error}")))?;
+        .map_err(|error| TunnelError::Subprocess(format!("start the {name} daemon: {error}")))?;
 
         let started = self.connect(profile, &settings, &cli, &socket, &state_dir, &custody);
         if let Err(error) = started {

@@ -117,7 +117,7 @@ impl WgTunnel {
     fn validate_settings(&self) -> Result<(), TunnelError> {
         if self.generation_override == Some(0) {
             return Err(TunnelError::Other(
-                "WireGuard canonical generation must be non-zero".into(),
+                "WireGuard connection number must be non-zero".into(),
             ));
         }
         if !(MIN_HANDSHAKE_TIMEOUT..=MAX_HANDSHAKE_TIMEOUT).contains(&self.handshake_timeout) {

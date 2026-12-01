@@ -409,7 +409,7 @@ impl OvpnTunnel {
         if let Some(generation) = self.generation {
             if generation == 0 {
                 return Err(TunnelError::Other(
-                    "canonical OpenVPN generation must be non-zero".into(),
+                    "OpenVPN connection number must be non-zero".into(),
                 ));
             }
             ownership_id.generation = generation;
@@ -425,7 +425,7 @@ impl OvpnTunnel {
         profile: &Profile,
     ) -> Result<OvpnDnsEvidence, TunnelError> {
         let parsed = parse_ovpn_file(&profile.config_path)
-            .map_err(|error| TunnelError::Subprocess(format!("OpenVPN DNS intent: {error}")))?;
+            .map_err(|error| TunnelError::Subprocess(format!("OpenVPN profile DNS: {error}")))?;
         let log_path = self.runtime_log_path(profile);
         let log = match read_log(&log_path) {
             Ok(log) => log,
@@ -448,18 +448,17 @@ impl OvpnTunnel {
         profile: &Profile,
     ) -> Result<OvpnRuntimeEvidence, TunnelError> {
         let parsed = parse_ovpn_file(&profile.config_path)
-            .map_err(|error| TunnelError::Subprocess(format!("OpenVPN runtime intent: {error}")))?;
+            .map_err(|error| TunnelError::Subprocess(format!("OpenVPN profile: {error}")))?;
         let log_path = self.runtime_log_path(profile);
         let log = read_log(&log_path).map_err(|error| {
             TunnelError::Subprocess(format!(
-                "read OpenVPN runtime evidence from {}: {error}",
+                "read the OpenVPN log {}: {error}",
                 log_path.display()
             ))
         })?;
         let dns = pushed_dns_evidence(&parsed, &log);
-        let routes = crate::openvpn::push::openvpn_route_evidence(&parsed, &log, false).map_err(
-            |error| TunnelError::Subprocess(format!("validate OpenVPN route evidence: {error}")),
-        )?;
+        let routes = crate::openvpn::push::openvpn_route_evidence(&parsed, &log, false)
+            .map_err(|error| TunnelError::Subprocess(format!("check OpenVPN routes: {error}")))?;
         Ok(OvpnRuntimeEvidence { dns, routes })
     }
 
@@ -778,7 +777,7 @@ fn pushed_dns_evidence(
             Err(()) => {
                 return OvpnDnsEvidence::Unavailable {
                     configured: request,
-                    reason: "OpenVPN PUSH_REPLY contained malformed DNS evidence".into(),
+                    reason: "OpenVPN PUSH_REPLY contained malformed DNS options".into(),
                 };
             }
             Ok(Some(DnsSetting::Servers(servers))) => {
@@ -915,7 +914,7 @@ impl OvpnTunnel {
             Ok(handshake) => handshake,
             Err(error) => {
                 let _ = std::fs::remove_file(&effective_config);
-                return Err(TunnelError::Subprocess(format!("openvpn custody: {error}")));
+                return Err(TunnelError::Subprocess(format!("start OpenVPN: {error}")));
             }
         };
 
@@ -990,7 +989,7 @@ impl OvpnTunnel {
                 }
                 OvpnDnsEvidence::Unavailable { reason, .. } => {
                     return Err(TunnelError::DaemonExited(format!(
-                        "OpenVPN connected but DNS negotiation evidence is unavailable: {reason}"
+                        "OpenVPN connected but the DNS it negotiated is unknown: {reason}"
                     )));
                 }
             };
@@ -1044,7 +1043,7 @@ impl OvpnTunnel {
         // reuse and command-line collisions can target an unrelated process.
         if handle.pid.is_some_and(crate::process::is_running) {
             return Err(TunnelError::Subprocess(
-                "OpenVPN process is live but no authenticated Vortix ownership receipt exists; refusing ambiguous PID teardown"
+                "an OpenVPN process is running but Vortix has no record that it started it, so it is not stopped"
                     .into(),
             ));
         }

@@ -49,15 +49,15 @@ pub enum CustodianError {
     NotOwned,
     #[error("child exited before the ownership handshake")]
     StartupFailed,
-    #[error("custodian handoff timed out")]
+    #[error("VPN process supervisor did not answer in time")]
     HandoffTimeout,
-    #[error("custodian rejected the request: {0}")]
+    #[error("VPN process supervisor refused: {0}")]
     Rejected(String),
-    #[error("custodian cleanup is ambiguous: {0}")]
+    #[error("VPN process supervisor could not tell whether cleanup finished: {0}")]
     Ambiguous(String),
-    #[error("custodian I/O: {0}")]
+    #[error("VPN process supervisor I/O: {0}")]
     Io(#[from] std::io::Error),
-    #[error("custodian protocol: {0}")]
+    #[error("VPN process supervisor: {0}")]
     Protocol(String),
     #[error(transparent)]
     Process(#[from] ProcessError),
@@ -278,11 +278,11 @@ pub fn spawn_custodian(
         let mut stdin = child
             .stdin
             .take()
-            .ok_or_else(|| CustodianError::Protocol("missing custodian stdin".into()))?;
+            .ok_or_else(|| CustodianError::Protocol("no stdin".into()))?;
         let stdout = child
             .stdout
             .take()
-            .ok_or_else(|| CustodianError::Protocol("missing custodian stdout".into()))?;
+            .ok_or_else(|| CustodianError::Protocol("no stdout".into()))?;
         let request = LaunchRequest {
             identity: identity.clone(),
             spec,
@@ -409,7 +409,7 @@ fn load_receipt(profile_id: &ProfileId) -> Result<Option<OwnershipReceipt>, Cust
         .read_to_end(&mut bytes)?;
     if bytes.len() > MAX_FRAME {
         return Err(CustodianError::Protocol(
-            "receipt exceeds frame limit".into(),
+            "message exceeds frame limit".into(),
         ));
     }
     let receipt: OwnershipReceipt = serde_json::from_slice(&bytes)
