@@ -10,6 +10,7 @@
 //!   '●'  Connected               → theme::current().success (bold if primary)
 //!   '◐'  Connecting              → theme::current().warning
 //!   '↻'  Reconnecting            → theme::current().warning + Modifier::DIM
+//!   '■'  Stopped (gave up)       → theme::current().warning
 //!   '◑'  Disconnecting           → theme::current().warning
 //!   '?'  AwaitingCredentials     → theme::current().warning
 //!   '✗'  Disconnected w/ failure → theme::current().error
@@ -93,6 +94,7 @@ pub(super) fn status_sigil_id(
                 SigilId::Connecting
             }
         }
+        Phase::Waiting { retry_at: None } => SigilId::Stopped,
         Phase::Waiting { .. } => SigilId::Reconnecting,
         Phase::Stopping => SigilId::Disconnecting,
         Phase::AwaitingCredentials => SigilId::AwaitingInput,
@@ -440,7 +442,12 @@ mod tests {
     }
 
     fn snap_reconnecting(name: &str) -> TunnelView {
-        crate::app::connection::test_view(name, Phase::Waiting { retry_at: None })
+        crate::app::connection::test_view(
+            name,
+            Phase::Waiting {
+                retry_at: Some(std::time::Instant::now()),
+            },
+        )
     }
 
     fn render_to_string(app: &mut App, width: u16, height: u16) -> String {
@@ -609,6 +616,13 @@ mod tests {
             style.add_modifier.contains(Modifier::DIM),
             "reconnecting must dim to distinguish from connecting under monochrome — got {style:?}"
         );
+    }
+
+    #[test]
+    fn a_tunnel_that_gave_up_shows_the_stopped_glyph() {
+        let snap = crate::app::connection::test_view("vpn1", Phase::Waiting { retry_at: None });
+        let (glyph, _) = status_badge_for(&snap, Some(ProtocolKind::WireGuard));
+        assert_eq!(glyph, "■");
     }
 
     // ── width discipline ──────────────────────────────────────────────

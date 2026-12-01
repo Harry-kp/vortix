@@ -1126,6 +1126,10 @@ pub mod help {
         "Reconnecting via …",
         "The tunnel dropped unexpectedly and Vortix is waiting for the next reconnect attempt. `via` names the role it had before the drop.",
     ),
+    (
+        "Stopped via …",
+        "The tunnel dropped and Vortix stopped retrying: attempts ran out, or auto-reconnect is off. Press r to reconnect.",
+    ),
 ];
 
     const ROLE_GLOSSARY_FOOTER: &str = "More in docs/usage.md (Connection Details) on GitHub.";
@@ -1579,6 +1583,7 @@ pub mod help {
                 "Split tunnel (10.0.0.0/8)",
                 "Split tunnel (…, yielded)",
                 "Reconnecting via …",
+                "Stopped via …",
             ] {
                 assert!(
                     labels.contains(&expected),

@@ -55,6 +55,7 @@ with code 4 and "Another Vortix process is managing VPN state". Quit the dashboa
 | `Split tunnel (10.200.0.0/24)`, `Split tunnel (multi)` | Carries only its own routes; everything else leaves as before |
 | `Split tunnel (…, yielded)` | A full tunnel whose default route a newer full tunnel took, seen briefly during a switch |
 | `Reconnecting via Primary` / `via Split tunnel` | Dropped unexpectedly; waiting for the next reconnect attempt |
+| `Stopped via Primary` / `via Split tunnel` | Dropped and no longer retrying (attempts ran out, or auto-reconnect is off). The headline and header read `Stopped — press r`, the sidebar shows `■`; `r` reconnects |
 
 `multi` means more than one route. The newest full tunnel is the primary.
 

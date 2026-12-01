@@ -393,7 +393,12 @@ fn render_transitional(frame: &mut Frame, app: &App, inner: Rect, snap: &TunnelV
                 theme::current().warning,
             )
         }
-        Phase::Waiting { .. } => ("Reconnecting".to_string(), theme::current().warning),
+        Phase::Waiting { .. } => (
+            crate::ui::sigils::sigil(super::sidebar::status_sigil_id(snap, None))
+                .label
+                .to_string(),
+            theme::current().warning,
+        ),
         Phase::Stopping => ("Disconnecting".to_string(), theme::current().warning),
         Phase::AwaitingCredentials => ("Awaiting input".to_string(), theme::current().warning),
         Phase::Up => ("Pending".to_string(), theme::current().text_secondary),
@@ -598,11 +603,17 @@ fn render_disconnected(frame: &mut Frame, app: &App, inner: Rect) {
 ///   but another tunnel currently holds it; "yielded" is the plain-
 ///   English equivalent of the prior "suppressed"
 /// * `Reconnecting via <last role>` — while the tunnel waits to retry
+/// * `Stopped via <last role>` — once it no longer retries
 fn role_line(role: &Role, phase: Phase) -> Line<'static> {
-    if matches!(phase, Phase::Waiting { .. }) {
+    if let Phase::Waiting { retry_at } = phase {
+        let state = if retry_at.is_some() {
+            "Reconnecting"
+        } else {
+            "Stopped"
+        };
         return helpers::detail_row(
             "Role    : ",
-            format!("Reconnecting via {}", role_kind_label(role)),
+            format!("{state} via {}", role_kind_label(role)),
             theme::current().warning,
         );
     }
@@ -635,7 +646,7 @@ fn role_line(role: &Role, phase: Phase) -> Line<'static> {
     helpers::detail_row("Role    : ", value, color)
 }
 
-/// Short label for a role used inside "Reconnecting via …".
+/// Short label for a role used inside "Reconnecting via …" and "Stopped via …".
 const fn role_kind_label(role: &Role) -> &'static str {
     match role {
         Role::Primary { .. } => "Primary",
@@ -1384,10 +1395,34 @@ mod tests {
             &Role::Primary {
                 allowed_ips: vec![v4("0.0.0.0/0")],
             },
-            Phase::Waiting { retry_at: None },
+            Phase::Waiting {
+                retry_at: Some(std::time::Instant::now()),
+            },
         );
         let s: String = l.spans.iter().map(|sp| sp.content.as_ref()).collect();
         assert!(s.contains("Reconnecting via Primary"), "got: {s}");
+    }
+
+    /// Once retries run out nothing reconnects, so the panel says so and
+    /// names the key that does.
+    #[test]
+    fn a_tunnel_that_gave_up_reads_stopped_not_reconnecting() {
+        let mut app = App::new_test();
+        app.runtime
+            .profiles
+            .push(make_profile("corp", PathBuf::from("/tmp/corp.conf")));
+        app.profile_list_state.select(Some(0));
+        app.set_tunnels_for_test(
+            vec![crate::app::connection::test_view(
+                "corp",
+                Phase::Waiting { retry_at: None },
+            )],
+            Some(ProfileId::new("corp")),
+        );
+        let out = render_to_string(&mut app, 40, 12);
+        assert!(out.contains("Stopped — press r"), "{out}");
+        assert!(out.contains("Stopped via"), "{out}");
+        assert!(!out.contains("Reconnecting"), "{out}");
     }
 
     // ───────────── render: focus-driven snapshot lookup ─────────────

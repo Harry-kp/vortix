@@ -30,6 +30,8 @@ pub enum SigilId {
     Handshaking,
     /// `↻` yellow dim — Reconnecting after a drop.
     Reconnecting,
+    /// `■` yellow — dropped and no longer retrying; `r` reconnects.
+    Stopped,
     /// `◑` yellow — Disconnecting (teardown in flight).
     Disconnecting,
     /// `?` yellow — awaiting credentials.
@@ -195,6 +197,16 @@ pub const CATALOG: &[Sigil] = &[
         category: SigilCategory::Sidebar,
     },
     Sigil {
+        id: SigilId::Stopped,
+        glyph: "\u{25a0}",
+        label: "Stopped — press r",
+        description: "Tunnel dropped and Vortix stopped retrying (attempts used up, or auto-reconnect off). Press r to reconnect.",
+        color: warning_color,
+        bold: false,
+        dim: false,
+        category: SigilCategory::Sidebar,
+    },
+    Sigil {
         id: SigilId::Disconnecting,
         glyph: "\u{25d1}",
         label: "Disconnecting",
@@ -336,6 +348,7 @@ mod tests {
             SigilId::Connecting,
             SigilId::Handshaking,
             SigilId::Reconnecting,
+            SigilId::Stopped,
             SigilId::Disconnecting,
             SigilId::AwaitingInput,
             SigilId::PrimaryMarker,
@@ -361,6 +374,7 @@ mod tests {
                 SigilId::Connecting => (),
                 SigilId::Handshaking => (),
                 SigilId::Reconnecting => (),
+                SigilId::Stopped => (),
                 SigilId::Disconnecting => (),
                 SigilId::AwaitingInput => (),
                 SigilId::PrimaryMarker => (),

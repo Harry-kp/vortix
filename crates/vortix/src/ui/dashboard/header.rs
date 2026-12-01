@@ -402,6 +402,7 @@ fn render_primary_line(
             let (sigil, _) = strip_badge(primary_snap);
             let action = match primary_snap.phase {
                 Phase::Stopping => "DISCONNECTING",
+                Phase::Waiting { retry_at: None } => "STOPPED — press r",
                 Phase::Waiting { .. } => "RECONNECTING",
                 Phase::Starting
                     if app
@@ -931,7 +932,13 @@ mod tests {
     #[test]
     fn a_transition_shows_its_sidebar_sigil() {
         for (phase, expected) in [
-            (Phase::Waiting { retry_at: None }, "↻ RECONNECTING"),
+            (Phase::Waiting { retry_at: None }, "■ STOPPED — press r"),
+            (
+                Phase::Waiting {
+                    retry_at: Some(std::time::Instant::now()),
+                },
+                "↻ RECONNECTING",
+            ),
             (Phase::Stopping, "◑ DISCONNECTING"),
             (Phase::Starting, "◐ CONNECTING"),
         ] {
