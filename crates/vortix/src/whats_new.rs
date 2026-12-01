@@ -12,8 +12,8 @@ const MARKER: &str = "state-version";
 /// marker was last run by one of them.
 const UNMARKED: &str = "0.4.3";
 pub const CHANGELOG_URL: &str = "https://github.com/Harry-kp/vortix/blob/main/CHANGELOG.md";
-const UPGRADE_URL: &str =
-    "https://github.com/Harry-kp/vortix/blob/main/docs/MIGRATION.md#upgrading-from-043-to-050";
+/// The whole page: an upgrade across several releases needs more than one section.
+const UPGRADE_URL: &str = "https://github.com/Harry-kp/vortix/blob/main/docs/MIGRATION.md";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Os {
@@ -55,52 +55,65 @@ pub struct Release {
     pub highlights: &'static [&'static str],
 }
 
-pub const RELEASES: &[Release] = &[Release {
-    version: "0.5.0",
-    steps: &[
-        Step {
+pub const RELEASES: &[Release] = &[
+    Release {
+        version: "0.5.0",
+        steps: &[
+            Step {
+                os: Os::Any,
+                when: When::Always,
+                title: "If a VPN or the kill switch was on when you upgraded, restart your computer",
+                why: "The previous version's tunnel and firewall rules can outlive it, and this version cannot remove them; on a Mac they can keep blocking your internet. A restart clears them. Skip this if nothing was on. Cannot restart now? The commands are on the Details page.",
+                commands: &[],
+            },
+            Step {
+                os: Os::Linux,
+                when: When::MissingTool("nft"),
+                title: "Install nftables",
+                why: "The kill switch now needs it, and it is not installed.",
+                commands: &[Cmd::Install("nftables")],
+            },
+            Step {
+                os: Os::Linux,
+                when: When::FileExists("/etc/systemd/system/vortix-daemon.service"),
+                title: "Remove the old `vortix daemon` service",
+                why: "That command no longer exists, so the service fails and restarts every few seconds.",
+                commands: &[
+                    Cmd::Run("sudo systemctl disable --now vortix-daemon"),
+                    Cmd::Run("sudo rm /etc/systemd/system/vortix-daemon.service"),
+                ],
+            },
+            Step {
+                os: Os::MacOs,
+                when: When::FileExists("/Library/LaunchDaemons/com.vortix.daemon.plist"),
+                title: "Remove the old `vortix daemon` service",
+                why: "That command no longer exists, so the service fails and restarts every few seconds.",
+                commands: &[
+                    Cmd::Run("sudo launchctl bootout system/com.vortix.daemon"),
+                    Cmd::Run("sudo rm /Library/LaunchDaemons/com.vortix.daemon.plist"),
+                ],
+            },
+        ],
+        highlights: &[
+            "Linux works end to end: Ubuntu, Debian, Fedora, Arch and CachyOS.",
+            "Several VPNs at once: a full tunnel beside split ones; a switch replaces only what it conflicts with.",
+            "The kill switch reports what the firewall is really doing, and fails closed.",
+            "The Logs panel shows each OpenVPN tunnel's own log (press f).",
+            "Clearer messages that say what broke and what to do, and a smaller binary.",
+        ],
+    },
+    Release {
+        version: "0.6.1",
+        steps: &[Step {
             os: Os::Any,
             when: When::Always,
-            title: "If a VPN or the kill switch was on when you upgraded, restart your computer",
-            why: "The previous version's tunnel and firewall rules can outlive it, and this version cannot remove them; on a Mac they can keep blocking your internet. A restart clears them. Skip this if nothing was on. Cannot restart now? The commands are on the Details page.",
+            title: "If a profile no longer connects, fix the line its message names",
+            why: "Vortix now refuses OpenVPN lines that write files or run commands as root, and OpenVPN or WireGuard lines it cannot read. Edit the file, then delete the profile and import it again. Skip this if every profile connects.",
             commands: &[],
-        },
-        Step {
-            os: Os::Linux,
-            when: When::MissingTool("nft"),
-            title: "Install nftables",
-            why: "The kill switch now needs it, and it is not installed.",
-            commands: &[Cmd::Install("nftables")],
-        },
-        Step {
-            os: Os::Linux,
-            when: When::FileExists("/etc/systemd/system/vortix-daemon.service"),
-            title: "Remove the old `vortix daemon` service",
-            why: "That command no longer exists, so the service fails and restarts every few seconds.",
-            commands: &[
-                Cmd::Run("sudo systemctl disable --now vortix-daemon"),
-                Cmd::Run("sudo rm /etc/systemd/system/vortix-daemon.service"),
-            ],
-        },
-        Step {
-            os: Os::MacOs,
-            when: When::FileExists("/Library/LaunchDaemons/com.vortix.daemon.plist"),
-            title: "Remove the old `vortix daemon` service",
-            why: "That command no longer exists, so the service fails and restarts every few seconds.",
-            commands: &[
-                Cmd::Run("sudo launchctl bootout system/com.vortix.daemon"),
-                Cmd::Run("sudo rm /Library/LaunchDaemons/com.vortix.daemon.plist"),
-            ],
-        },
-    ],
-    highlights: &[
-        "Linux works end to end: Ubuntu, Debian, Fedora, Arch and CachyOS.",
-        "Several VPNs at once: a full tunnel beside split ones; a switch replaces only what it conflicts with.",
-        "The kill switch reports what the firewall is really doing, and fails closed.",
-        "The Logs panel shows each OpenVPN tunnel's own log (press f).",
-        "Clearer messages that say what broke and what to do, and a smaller binary.",
-    ],
-}];
+        }],
+        highlights: &["`vortix down` with nothing connected also lifts a block-on-drop block."],
+    },
+];
 
 /// What the config directory's history says about this run.
 #[derive(Debug, PartialEq, Eq)]
@@ -285,6 +298,7 @@ mod tests {
     fn only_releases_after_the_recorded_version_are_shown() {
         assert_eq!(releases_since("0.4.3", "0.5.0").len(), 1);
         assert!(releases_since("0.5.0", "0.5.0").is_empty());
+        assert_eq!(releases_since("0.6.0", "0.6.1").len(), 1);
         assert!(releases_since("0.4.3", "0.4.3").is_empty());
     }
 

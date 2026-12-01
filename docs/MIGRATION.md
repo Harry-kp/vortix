@@ -4,6 +4,26 @@ After an upgrade, Vortix 0.5.0 and later show the steps your computer needs: the
 until you press `y`, and every command (except under `-q`) until one runs with `sudo`. This
 page is the full version.
 
+## Upgrading from 0.6.0 to 0.6.1
+
+0.6.1 refuses some profile lines that 0.6.0 passed to OpenVPN or skipped. A profile with one
+does not connect, and its message names the line:
+
+- OpenVPN lines that make OpenVPN, running as root, write a file or open a control interface:
+  `status`, `log`, `log-append`, `writepid`, `replay-persist`, `ifconfig-pool-persist`,
+  `genkey`, `tls-export-cert`, `management`. Vortix keeps OpenVPN's log itself.
+- OpenVPN `dns-updown` and `client-crresponse`, which run commands as root; move the command into
+  a [hook](configuration.md#hooks).
+- An OpenVPN `remote` whose port is not 1 to 65535, and a `pull-filter` that is not
+  `pull-filter accept|ignore|reject "text"`.
+- A WireGuard `AllowedIPs` entry or `Endpoint` that does not parse; 0.6.0 skipped it.
+
+Edit the original file, then replace the profile (replace `NAME` and the path):
+
+```bash
+vortix delete NAME --yes && vortix import ./NAME.ovpn
+```
+
 ## Upgrading from 0.4.3 to 0.5.0
 
 0.5.0 manages tunnels and the kill switch differently from 0.4.3. Anything
