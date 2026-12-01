@@ -39,8 +39,8 @@ struct ReportInfo {
     config_toml_status: String,
     profile_counts: (u32, u32, u32),
     killswitch_state: String,
-    /// The newest session journal and its events.
-    journal: Option<(String, Vec<crate::journal::JournalEvent>)>,
+    /// The newest session journal.
+    journal: Option<Journal>,
 }
 
 // ── Public entry point ──────────────────────────────────────────────────────
@@ -516,9 +516,23 @@ fn format_issue_body(info: &ReportInfo, description: &str) -> String {
     let _ = writeln!(body, "## Diagnostic Journal\n");
     let _ = writeln!(body, "```");
     match &info.journal {
-        Some((path, events)) => {
+        Some(Journal {
+            path,
+            events: Err(error),
+            ..
+        }) => {
+            let _ = writeln!(body, "Session file: {path} (unreadable: {error})");
+        }
+        Some(Journal {
+            path,
+            events: Ok(events),
+            skipped,
+        }) => {
             let _ = writeln!(body, "Session file: {path}");
             let _ = writeln!(body, "Recent events: {}", events.len());
+            if *skipped > 0 {
+                let _ = writeln!(body, "Unreadable lines skipped: {skipped}");
+            }
             for event in events.iter().rev().take(10).rev() {
                 let _ = writeln!(body, "  {}", event_summary(event));
             }
@@ -539,6 +553,14 @@ fn format_issue_body(info: &ReportInfo, description: &str) -> String {
     body
 }
 
+struct Journal {
+    path: String,
+    /// The events, or why the file could not be read.
+    events: Result<Vec<crate::journal::JournalEvent>, String>,
+    /// Lines that are not a journal event, such as one cut off by a crash.
+    skipped: usize,
+}
+
 /// The most recently written session journal in `dir`.
 pub(super) fn latest_journal_path(dir: &Path) -> Option<std::path::PathBuf> {
     std::fs::read_dir(dir)
@@ -549,15 +571,25 @@ pub(super) fn latest_journal_path(dir: &Path) -> Option<std::path::PathBuf> {
         .max_by_key(|path| path.metadata().and_then(|meta| meta.modified()).ok())
 }
 
-fn latest_journal(dir: &Path) -> Option<(String, Vec<crate::journal::JournalEvent>)> {
+fn latest_journal(dir: &Path) -> Option<Journal> {
     let path = latest_journal_path(dir)?;
+    let mut skipped = 0;
     let events = std::fs::read_to_string(&path)
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|line| serde_json::from_str::<crate::journal::EventEnvelope>(line).ok())
-        .map(|envelope| envelope.event)
-        .collect();
-    Some((crate::config::home_relative(&path), events))
+        .map(|text| {
+            text.lines()
+                .filter_map(|line| {
+                    let envelope = serde_json::from_str::<crate::journal::EventEnvelope>(line).ok();
+                    skipped += usize::from(envelope.is_none());
+                    envelope.map(|envelope| envelope.event)
+                })
+                .collect()
+        })
+        .map_err(|error| error.to_string());
+    Some(Journal {
+        path: crate::config::home_relative(&path),
+        events,
+        skipped,
+    })
 }
 
 /// One line per journal event, without names, addresses or text.
@@ -794,6 +826,22 @@ mod tests {
         )
         .unwrap();
         assert_eq!(install_method(&exe), "cargo install");
+    }
+
+    #[test]
+    fn the_journal_summary_counts_lines_it_could_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let event = crate::journal::EventEnvelope::new(
+            crate::journal::JournalEvent::JournalRetentionApplied { deleted: 1 },
+        );
+        let good = serde_json::to_string(&event).unwrap();
+        std::fs::write(
+            dir.path().join("s.jsonl"),
+            format!("{good}\nnot json\n{{\"truncated\n"),
+        )
+        .unwrap();
+        let journal = latest_journal(dir.path()).unwrap();
+        assert_eq!((journal.events.unwrap().len(), journal.skipped), (1, 2));
     }
 
     #[test]
