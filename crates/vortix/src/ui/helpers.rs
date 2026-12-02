@@ -7,7 +7,7 @@ use ratatui::{
     widgets::{Block, Clear},
     Frame,
 };
-use unicode_width::UnicodeWidthChar;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::ui::theme;
 
@@ -193,13 +193,39 @@ pub(crate) fn reading_rows(
     lines
 }
 
-/// A key hint in a panel's bottom border.
-pub(crate) fn border_hint(text: &'static str) -> Line<'static> {
+/// A key hint in the bottom border of a panel `width` wide; none where it would be cut.
+pub(crate) fn border_hint(text: &'static str, width: u16) -> Line<'static> {
+    if text.width() + 2 > usize::from(width) {
+        return Line::default();
+    }
     Line::from(Span::styled(
         text,
         Style::default().fg(theme::current().key_hint_desc),
     ))
     .right_aligned()
+}
+
+/// The first of `choices` that fits a panel `width` wide, longest first, so a title
+/// is never cut mid-word; none when even the last does not fit.
+pub(crate) fn panel_title(choices: &[&str], width: u16) -> String {
+    choices
+        .iter()
+        .find(|title| title.width() + 2 <= usize::from(width))
+        .map_or_else(String::new, |title| (*title).to_string())
+}
+
+/// A dialog's `[Key] Action` hints, centered in its bottom border `width` wide: the
+/// last hints go first when they do not all fit, and none show if the first does not.
+pub(crate) fn dialog_hints(text: &str, width: u16) -> Line<'static> {
+    let mut hints: Vec<&str> = text.trim().split("  ").collect();
+    let fits = |hints: &[&str]| hints.join("  ").width() + 4 <= usize::from(width);
+    while !fits(&hints) && hints.len() > 1 {
+        hints.pop();
+    }
+    if !fits(&hints) {
+        return Line::default();
+    }
+    Line::from(format!(" {} ", hints.join("  "))).centered()
 }
 
 /// `items` joined with commas, or `none`.
@@ -223,12 +249,12 @@ pub(crate) fn nonempty_or<'a>(value: &'a str, fallback: &'a str) -> &'a str {
     }
 }
 
-/// Green under 50ms, yellow under 150ms, red beyond.
+/// On the thresholds `QualityLevel::from_metrics` grades latency by.
 pub(crate) fn latency_color(latency_ms: u64) -> Color {
-    if latency_ms < 50 {
+    if latency_ms < 100 {
         theme::current().success
-    } else if latency_ms < 150 {
-        theme::current().yellow
+    } else if latency_ms < 300 {
+        theme::current().warning
     } else {
         theme::current().error
     }
@@ -303,12 +329,7 @@ pub(crate) fn truncate_to_width(text: &str, max_width: usize) -> String {
     if max_width == 0 {
         return String::new();
     }
-    // A cell too narrow for "..." keeps a prefix: "wg…" says more than "...".
-    let (content_width, ellipsis) = if max_width <= 3 {
-        (max_width - 1, "…")
-    } else {
-        (max_width - 3, "...")
-    };
+    let content_width = max_width - 1;
     let mut width = 0;
     let mut truncated = String::new();
     for character in sanitized.chars() {
@@ -319,7 +340,7 @@ pub(crate) fn truncate_to_width(text: &str, max_width: usize) -> String {
         truncated.push(character);
         width += character_width;
     }
-    truncated.push_str(ellipsis);
+    truncated.push('…');
     truncated
 }
 
@@ -518,6 +539,38 @@ pub fn format_relative_time(time: std::time::SystemTime) -> String {
     }
 }
 
+/// Window a long text field around its cursor so the cursor stays visible:
+/// the text before it, the cursor cell, and the text after it.
+pub(crate) fn text_window(path: &str, cursor: usize, max_width: usize) -> (String, String, String) {
+    let characters = path.chars().collect::<Vec<_>>();
+    let cursor = cursor.min(characters.len());
+    let cursor_character = characters
+        .get(cursor)
+        .copied()
+        .map_or('█', display_character);
+    let cursor_text = cursor_character.to_string();
+    let remaining = max_width.saturating_sub(cursor_text.width());
+    let after_start = cursor + usize::from(cursor < characters.len());
+    let width_of = |part: &[char]| part.iter().map(|c| c.width().unwrap_or(1)).sum::<usize>();
+    // Each side gets half, and whatever the other side does not need.
+    let left_budget = width_of(&characters[..cursor])
+        .min(remaining.div_ceil(2))
+        .max(remaining.saturating_sub(width_of(&characters[after_start..])))
+        .min(remaining);
+    let right_budget = remaining - left_budget;
+    (
+        truncate_start_to_width(
+            &characters[..cursor].iter().collect::<String>(),
+            left_budget,
+        ),
+        cursor_text,
+        truncate_to_width(
+            &characters[after_start..].iter().collect::<String>(),
+            right_budget,
+        ),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -560,9 +613,9 @@ mod tests {
         ]);
         let fitted = fit_line(line, 22);
         assert_eq!(fitted.width(), 22);
-        assert_eq!(fitted.to_string(), "Stats   : PID 12345...");
+        assert_eq!(fitted.to_string(), "Stats   : PID 12345 |…");
         let exact = fit_line(Line::from(vec![Span::raw("abcd"), Span::raw("ef")]), 4);
-        assert_eq!(exact.to_string(), "a...");
+        assert_eq!(exact.to_string(), "abc…");
     }
 
     #[test]
@@ -592,7 +645,7 @@ mod tests {
     fn truncates_wide_text_to_terminal_column_budget() {
         let truncated = truncate_to_width("office-世界-network", 12);
         assert!(truncated.width() <= 12);
-        assert!(truncated.ends_with("..."));
+        assert!(truncated.ends_with("…"));
     }
 
     #[test]
@@ -613,7 +666,7 @@ mod tests {
     #[test]
     fn sanitized_controls_consume_terminal_width_when_truncated() {
         let truncated = truncate_to_width("\u{1b}abcdef", 5);
-        assert_eq!(truncated, "�a...");
+        assert_eq!(truncated, "�abc…");
         assert_eq!(truncated.width(), 5);
     }
 

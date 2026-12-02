@@ -117,7 +117,7 @@ impl WgTunnel {
     fn validate_settings(&self) -> Result<(), TunnelError> {
         if self.generation_override == Some(0) {
             return Err(TunnelError::Other(
-                "WireGuard canonical generation must be non-zero".into(),
+                "WireGuard connection number must be non-zero".into(),
             ));
         }
         if !(MIN_HANDSHAKE_TIMEOUT..=MAX_HANDSHAKE_TIMEOUT).contains(&self.handshake_timeout) {
@@ -1647,11 +1647,7 @@ fn legacy_temp_session_process_is_live(session_id: &str) -> bool {
     else {
         return false;
     };
-    // SAFETY: signal zero is a side-effect-free existence probe. Permission
-    // denial also proves that a process currently owns the PID.
-    #[allow(unsafe_code)]
-    let result = unsafe { libc::kill(pid, 0) };
-    result == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+    crate::process::is_running(pid.unsigned_abs())
 }
 
 /// Remove only scratch sessions proven not to have a live process lease.

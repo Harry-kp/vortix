@@ -20,9 +20,27 @@ pub fn validate_wireguard_interface_name(name: &str) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!(
-            "WireGuard name must be 1–{MAX_WIREGUARD_INTERFACE_NAME_BYTES} characters using only letters, numbers, _, ., or -"
+            "A WireGuard profile name must be 1–{MAX_WIREGUARD_INTERFACE_NAME_BYTES} characters using only letters, numbers, _, ., or -"
         ))
     }
+}
+
+/// A new profile name is a file name in the profile directory.
+pub fn validate_profile_name(name: &str) -> Result<(), String> {
+    let problem = if name.is_empty() {
+        "must not be empty"
+    } else if name.starts_with('.') {
+        "must not start with '.'"
+    } else if name.contains(['/', '\\']) || name.contains("..") {
+        "must not contain path separators or '..'"
+    } else if name.contains(char::is_control) {
+        "must not contain control characters such as a line break"
+    } else if name.trim() != name {
+        "must not start or end with a space"
+    } else {
+        return Ok(());
+    };
+    Err(format!("Invalid name: {problem}"))
 }
 
 /// An interface name that fits `IFNAMSIZ` and is safe to write into pf and
@@ -175,6 +193,18 @@ impl ResolvedEndpoint {
     }
 }
 
+impl ProtocolKind {
+    /// The two-letter tag the sidebar and header show.
+    #[must_use]
+    pub const fn short(self) -> &'static str {
+        match self {
+            Self::WireGuard => "WG",
+            Self::OpenVpn => "OV",
+            Self::Mesh(driver) => driver.short(),
+        }
+    }
+}
+
 impl std::fmt::Display for ProtocolKind {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -267,6 +297,25 @@ pub fn hex(bytes: &[u8]) -> String {
         })
 }
 
+const MAX_PROFILE_BYTES: u64 = 4 * 1024 * 1024;
+
+/// The body of the profile at `path`, for the protocol parsers' `*_file` readers.
+///
+/// # Errors
+///
+/// The open or read error, or a body over 4 MiB, as text.
+pub fn read_profile_body(path: &std::path::Path) -> Result<String, String> {
+    let file = File::open(path).map_err(|error| format!("open profile: {error}"))?;
+    let mut body = String::new();
+    file.take(MAX_PROFILE_BYTES + 1)
+        .read_to_string(&mut body)
+        .map_err(|error| format!("read profile: {error}"))?;
+    if body.len() as u64 > MAX_PROFILE_BYTES {
+        return Err("profile is larger than 4 MiB".into());
+    }
+    Ok(body)
+}
+
 /// A `.conf` or `.ovpn` file, or a mesh driver's: the only extensions a profile can have.
 #[must_use]
 pub fn has_profile_extension(path: &std::path::Path) -> bool {
@@ -275,6 +324,26 @@ pub fn has_profile_extension(path: &std::path::Path) -> bool {
         Some(extension) => crate::mesh::MeshDriver::from_extension(extension).is_some(),
         None => false,
     }
+}
+
+/// The profile files directly in `dir_path`, in name order.
+///
+/// # Errors
+///
+/// Returns the error reading the directory.
+pub fn importable_profile_paths(
+    dir_path: &std::path::Path,
+) -> std::io::Result<Vec<std::path::PathBuf>> {
+    let mut paths = std::fs::read_dir(dir_path)?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            let extension = path.extension().unwrap_or_default().to_ascii_lowercase();
+            path.is_file() && has_profile_extension(&path.with_extension(extension))
+        })
+        .collect::<Vec<_>>();
+    paths.sort();
+    Ok(paths)
 }
 
 /// What a `.conf` file's syntax says it is: `WireGuard` sections, `OpenVPN`
@@ -313,8 +382,26 @@ pub fn detect_conf_protocol(text: &str) -> Result<ProtocolKind, String> {
 mod tests {
     use super::{
         detect_conf_protocol, hex, is_safe_interface_name, sanitize_profile_name,
-        unambiguous_legacy_artifact_key, ProfileId, ProtocolKind,
+        unambiguous_legacy_artifact_key, validate_profile_name, ProfileId, ProtocolKind,
     };
+
+    /// `rename w4 ""` was told the name held a path separator.
+    #[test]
+    fn each_invalid_profile_name_says_what_is_wrong() {
+        assert!(validate_profile_name("").unwrap_err().contains("empty"));
+        assert!(validate_profile_name(".hidden")
+            .unwrap_err()
+            .contains("start with '.'"));
+        assert!(validate_profile_name("a/b")
+            .unwrap_err()
+            .contains("separators"));
+        assert!(validate_profile_name("a..b").unwrap_err().contains("'..'"));
+        assert!(validate_profile_name("a\nb")
+            .unwrap_err()
+            .contains("control"));
+        assert!(validate_profile_name(" a").unwrap_err().contains("space"));
+        assert!(validate_profile_name("work-eu").is_ok());
+    }
 
     #[test]
     fn digest_keys_are_stable_sha256_prefixes() {

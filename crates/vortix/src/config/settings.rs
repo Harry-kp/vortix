@@ -104,8 +104,8 @@ impl Default for JournalSettings {
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum SettingsError {
-    #[error("figment error: {0}")]
-    Figment(Box<figment::Error>),
+    #[error("{0}")]
+    Invalid(String),
     #[error("I/O error resolving config path: {0}")]
     Io(#[from] std::io::Error),
     #[error("no usable config directory (XDG resolution failed)")]
@@ -118,9 +118,24 @@ pub enum SettingsError {
     InvalidHook(#[from] HookConfigError),
 }
 
+/// Names the key as the user wrote it: `hooks.0.event` in the file, or the
+/// `VORTIX_` variable.
 impl From<figment::Error> for SettingsError {
-    fn from(e: figment::Error) -> Self {
-        Self::Figment(Box::new(e))
+    fn from(error: figment::Error) -> Self {
+        let in_file = error
+            .metadata
+            .as_ref()
+            .is_some_and(|meta| matches!(meta.source, Some(figment::Source::File(_))));
+        let key = if in_file {
+            error.path.join(".")
+        } else {
+            format!("VORTIX_{}", error.path.join("__")).to_uppercase()
+        };
+        Self::Invalid(if error.path.is_empty() {
+            error.kind.to_string()
+        } else {
+            format!("{key}: {}", error.kind)
+        })
     }
 }
 
@@ -354,7 +369,8 @@ mod tests {
     fn invalid_toml_surfaces_error() {
         assert!(matches!(
             load(Some("[engine]\nconnect_timeout_secs = \"not a number\"\n")),
-            Err(SettingsError::Figment(_))
+            Err(SettingsError::Invalid(message))
+                if message.starts_with("engine.connect_timeout_secs: invalid type")
         ));
     }
 

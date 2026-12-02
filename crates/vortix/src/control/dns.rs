@@ -387,7 +387,7 @@ impl DnsPolicyCoordinator {
             self.effective = rollback;
             self.runtime_authority = previous_authority;
             self.mark_persistence_failure(format!(
-                "persist DNS effective receipt: {error}; platform rollback attempted"
+                "save the DNS record: {error}; DNS changes were rolled back"
             ));
             let _ = persist(self);
             return Err(DnsPolicyError::Persistence(error.to_string()));
@@ -560,16 +560,36 @@ struct PersistedDnsPolicy {
     coordinator: DnsPolicyCoordinator,
 }
 
-#[must_use]
-pub fn load_policy(config_dir: &Path) -> Option<DnsPolicyCoordinator> {
+fn read_policy(config_dir: &Path) -> Option<DnsPolicyCoordinator> {
     let content = std::fs::read_to_string(config_dir.join(DNS_POLICY_STATE_FILE)).ok()?;
     let persisted: PersistedDnsPolicy = serde_json::from_str(&content).ok()?;
-    if persisted.schema != DNS_POLICY_SCHEMA {
-        return None;
-    }
-    let mut coordinator = persisted.coordinator;
+    (persisted.schema == DNS_POLICY_SCHEMA).then_some(persisted.coordinator)
+}
+
+#[must_use]
+pub fn load_policy(config_dir: &Path) -> Option<DnsPolicyCoordinator> {
+    let mut coordinator = read_policy(config_dir)?;
     coordinator.discard_persisted_authority();
     Some(coordinator)
+}
+
+/// The last recorded policy sends every query to `profile_id`, but that apply
+/// failed or never finished. Read-only, for a status that runs no engine.
+#[must_use]
+pub fn catch_all_unapplied(config_dir: &Path, profile_id: &ProfileId) -> bool {
+    let Some(coordinator) = read_policy(config_dir) else {
+        return false;
+    };
+    let Some(desired) = &coordinator.desired else {
+        return false;
+    };
+    let wanted = desired.assignments.iter().any(|assignment| {
+        &assignment.profile_id == profile_id && assignment.scope == DnsScope::CatchAll
+    });
+    let effective = &coordinator.effective;
+    wanted
+        && !(effective.status == DnsEffectiveStatus::Applied
+            && effective.applied_generation == Some(desired.generation))
 }
 
 pub fn save_policy(config_dir: &Path, coordinator: &DnsPolicyCoordinator) -> std::io::Result<()> {
@@ -831,5 +851,75 @@ mod tests {
         let adapter = Capture(std::cell::RefCell::new(Vec::new()));
         coordinator.reconcile(&[], &adapter).unwrap();
         assert_eq!(adapter.0.into_inner(), vec![stale]);
+    }
+
+    /// `vortix status` reads the record: a primary whose DNS failed, or whose
+    /// apply a killed run never finished, is not reported as applied.
+    #[test]
+    fn a_failed_or_unfinished_catch_all_apply_reads_unapplied() {
+        struct Fixed(DnsEffectiveStatus);
+        impl DnsPolicyAdapter for Fixed {
+            fn capabilities(&self) -> DnsPlatformCapabilities {
+                DnsPlatformCapabilities {
+                    scoped_domains: true,
+                }
+            }
+            fn apply(
+                &self,
+                desired: &DnsPolicy,
+                _: Option<&DnsPolicy>,
+                _: &DnsEffectiveState,
+            ) -> DnsEffectiveState {
+                DnsEffectiveState {
+                    requested_generation: desired.generation,
+                    applied_generation: (self.0 == DnsEffectiveStatus::Applied)
+                        .then_some(desired.generation),
+                    status: self.0,
+                    ..DnsEffectiveState::default()
+                }
+            }
+            fn verify(&self, _: &DnsPolicy, _: &DnsEffectiveState) -> Result<(), Vec<String>> {
+                Ok(())
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let primary = ProfileId::parse("c".repeat(ProfileId::HEX_LEN)).unwrap();
+        let intents = [DnsTunnelIntent {
+            profile_id: primary.clone(),
+            interface: "utun4".into(),
+            role: DnsTunnelRole::Primary,
+            request: DnsRequest {
+                servers: vec!["10.0.0.53".parse().unwrap()],
+                search_domains: Vec::new(),
+            },
+        }];
+        let record = |status| {
+            let mut coordinator = DnsPolicyCoordinator::default();
+            let _ = coordinator.reconcile_durable(&intents, &Fixed(status), |state| {
+                save_policy(dir.path(), state)
+            });
+        };
+        assert!(!catch_all_unapplied(dir.path(), &primary), "no record");
+        record(DnsEffectiveStatus::Applied);
+        assert!(!catch_all_unapplied(dir.path(), &primary));
+        record(DnsEffectiveStatus::Degraded);
+        let other = ProfileId::parse("d".repeat(ProfileId::HEX_LEN)).unwrap();
+        assert!(!catch_all_unapplied(dir.path(), &other));
+        assert!(catch_all_unapplied(dir.path(), &primary));
+
+        // Killed between the write-ahead record and the platform apply.
+        record(DnsEffectiveStatus::Applied);
+        let mut coordinator = DnsPolicyCoordinator::default();
+        let mut writes = 0;
+        let _ =
+            coordinator.reconcile_durable(&intents, &Fixed(DnsEffectiveStatus::Applied), |state| {
+                writes += 1;
+                if writes == 1 {
+                    save_policy(dir.path(), state)
+                } else {
+                    Err(std::io::Error::other("killed"))
+                }
+            });
+        assert!(catch_all_unapplied(dir.path(), &primary));
     }
 }

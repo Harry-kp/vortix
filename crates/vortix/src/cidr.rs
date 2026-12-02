@@ -249,31 +249,32 @@ impl std::fmt::Display for CidrParseError {
 
 impl std::error::Error for CidrParseError {}
 
-/// A full tunnel: it routes a `/0`, so it competes for the default route.
+/// A full tunnel: it routes all of IPv4 or IPv6, so it competes for the default route.
 #[must_use]
-pub fn is_full<'a>(routes: impl IntoIterator<Item = &'a Cidr>) -> bool {
-    routes.into_iter().any(|route| route.prefix_len == 0)
+pub fn is_full<'a>(routes: impl IntoIterator<Item = &'a Cidr> + Clone) -> bool {
+    covers_default(routes.clone(), true) || covers_default(routes, false)
 }
 
-/// Returns `true` iff the union of all IPv6 CIDRs in `allowed_ips` covers
-/// `::/0`, so split halves such as `::/1` + `8000::/1` count. IPv4 entries
-/// are ignored.
+/// Whether `routes` cover one family's whole space: a `/0`, or pieces such
+/// as `0.0.0.0/1` + `128.0.0.0/1` that add up to it.
 #[must_use]
-pub fn claims_default_route_v6(allowed_ips: &[Cidr]) -> bool {
-    let mut ranges: Vec<(u128, u128)> = Vec::new();
-    for cidr in allowed_ips {
-        let IpAddr::V6(v6) = cidr.addr else { continue };
-        if cidr.prefix_len == 0 {
-            return true;
-        }
-        let bits = u128::from(v6);
-        let mask: u128 = u128::MAX
-            .checked_shl(u32::from(128 - cidr.prefix_len))
-            .unwrap_or(0);
-        let start = bits & mask;
-        let end = start | !mask;
-        ranges.push((start, end));
-    }
+pub fn covers_default<'a>(routes: impl IntoIterator<Item = &'a Cidr>, v4: bool) -> bool {
+    let mut ranges = routes
+        .into_iter()
+        .filter_map(|cidr| {
+            // An IPv4 block takes the top 32 bits of the IPv6-sized space.
+            let bits = match cidr.addr {
+                IpAddr::V4(addr) if v4 => u128::from(u32::from(addr)) << 96,
+                IpAddr::V6(addr) if !v4 => u128::from(addr),
+                _ => return None,
+            };
+            let host = u128::MAX
+                .checked_shr(u32::from(cidr.prefix_len))
+                .unwrap_or(0);
+            let start = bits & !host;
+            Some((start, start | host))
+        })
+        .collect::<Vec<_>>();
     covers_full_u128(&mut ranges)
 }
 
@@ -335,17 +336,22 @@ mod tests {
 
     #[test]
     fn ipv6_default_route_zero_prefix() {
-        assert!(claims_default_route_v6(&[v6("::/0")]));
+        assert!(covers_default(&[v6("::/0")], false));
     }
 
     #[test]
     fn ipv6_canonical_slash_one_pair() {
-        assert!(claims_default_route_v6(&[v6("::/1"), v6("8000::/1")]));
+        assert!(covers_default(&[v6("::/1"), v6("8000::/1")], false));
+        assert!(covers_default(
+            &[v6("0.0.0.0/1"), v6("128.0.0.0/2"), v6("192.0.0.0/2")],
+            true
+        ));
+        assert!(!covers_default(&[v6("0.0.0.0/1"), v6("::/0")], true));
     }
 
     #[test]
     fn ipv6_single_block_is_not_default() {
-        assert!(!claims_default_route_v6(&[v6("fd00::/8")]));
+        assert!(!covers_default(&[v6("fd00::/8")], false));
     }
 
     #[test]

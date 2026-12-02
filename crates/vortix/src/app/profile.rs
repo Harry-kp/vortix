@@ -8,17 +8,22 @@ use crate::constants;
 use crate::profile::ProfileId;
 use crate::profile::ProtocolKind;
 
-fn importable_profile_paths(dir_path: &Path) -> std::io::Result<Vec<std::path::PathBuf>> {
-    let mut paths = std::fs::read_dir(dir_path)?
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| path.is_file() && crate::profile::has_profile_extension(path))
-        .collect::<Vec<_>>();
-    paths.sort();
-    Ok(paths)
-}
-
 impl App {
+    /// Select row `index`, clamped to the list and none when it is empty. Another
+    /// profile's routes start at the top.
+    pub(crate) fn select_profile(&mut self, index: usize) {
+        let index = self
+            .runtime
+            .profiles
+            .len()
+            .checked_sub(1)
+            .map(|last| index.min(last));
+        if index != self.profile_list_state.selected() {
+            self.routes_scroll = 0;
+        }
+        self.profile_list_state.select(index);
+    }
+
     pub(crate) fn profile_next(&mut self) {
         let i = match self.profile_list_state.selected() {
             Some(i) => {
@@ -30,7 +35,7 @@ impl App {
             }
             None => 0,
         };
-        self.profile_list_state.select(Some(i));
+        self.select_profile(i);
     }
 
     pub(crate) fn profile_previous(&mut self) {
@@ -44,7 +49,7 @@ impl App {
             }
             None => 0,
         };
-        self.profile_list_state.select(Some(i));
+        self.select_profile(i);
     }
 
     /// Request deletion of a profile (Safety Check)
@@ -69,12 +74,12 @@ impl App {
 
     /// Execute deletion after confirmation
     pub(crate) fn confirm_delete_profile(&mut self, profile_id: &ProfileId) {
+        self.input_mode = InputMode::Normal;
         let Some(idx) = self.profile_index(profile_id) else {
             self.show_toast(
                 "This profile no longer exists".to_string(),
                 ToastType::Warning,
             );
-            self.input_mode = InputMode::Normal;
             return;
         };
 
@@ -85,7 +90,6 @@ impl App {
                     "Cannot delete — profile became active".to_string(),
                     ToastType::Warning,
                 );
-                self.input_mode = InputMode::Normal;
                 return;
             }
         }
@@ -129,7 +133,6 @@ impl App {
 
         self.sync_profiles();
         self.show_toast("Profile deleted".to_string(), ToastType::Success);
-        self.input_mode = InputMode::Normal;
     }
 
     pub(crate) fn rename_profile_by_id(&mut self, profile_id: &ProfileId, new_name: &str) {
@@ -143,16 +146,8 @@ impl App {
         };
 
         let trimmed = new_name.trim();
-        if trimmed.is_empty()
-            || trimmed.contains('/')
-            || trimmed.contains('\\')
-            || trimmed.contains("..")
-            || trimmed.starts_with('.')
-        {
-            self.show_toast(
-                "Invalid name: must not contain path separators or '..'".to_string(),
-                ToastType::Warning,
-            );
+        if let Err(message) = crate::profile::validate_profile_name(trimmed) {
+            self.show_toast(message, ToastType::Warning);
             return;
         }
 
@@ -209,6 +204,7 @@ impl App {
 
         let mut last_imported_name: Option<String> = None;
         let mut should_close_overlay = false;
+        let previous = self.selected_profile_id();
 
         match resolve_target(path_str) {
             Ok(ImportTarget::Url(url)) => {
@@ -247,11 +243,12 @@ impl App {
 
         self.runtime.sort_profiles();
 
-        if let Some(name) = &last_imported_name {
-            if let Some(idx) = self.runtime.profiles.iter().position(|p| &p.name == name) {
-                self.profile_list_state.select(Some(idx));
-            }
-        }
+        // The sort moved rows: keep the selection on a profile, not an index.
+        let imported = last_imported_name
+            .as_ref()
+            .and_then(|name| self.runtime.profiles.iter().position(|p| &p.name == name));
+        let kept = previous.and_then(|id| self.profile_index(&id));
+        self.select_profile(imported.or(kept).unwrap_or(0));
 
         if should_close_overlay {
             self.handle_message(Message::CloseOverlay);
@@ -328,7 +325,7 @@ impl App {
         let mut imported = 0;
         let mut failed = 0;
 
-        match importable_profile_paths(dir_path) {
+        match crate::profile::importable_profile_paths(dir_path) {
             Ok(paths) => {
                 for path in paths {
                     if self.import_single_file(&path).is_some() {

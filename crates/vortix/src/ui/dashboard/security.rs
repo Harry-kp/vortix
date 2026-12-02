@@ -10,6 +10,7 @@ use ratatui::{
     Frame,
 };
 use std::time::Duration;
+use unicode_width::UnicodeWidthStr;
 
 // ── Layout primitives ───────────────────────────────────────────────────────
 //
@@ -293,7 +294,7 @@ fn value_budget(inner_width: usize) -> usize {
 /// tag is the spelled-out version for the widths that can afford it.
 fn tagged_if_it_fits(value: &str, tag: &str, inner_width: usize) -> String {
     let tagged = format!("{value} · {tag}");
-    if tagged.chars().count() <= value_budget(inner_width) {
+    if tagged.width() <= value_budget(inner_width) {
         tagged
     } else {
         value.to_string()
@@ -302,15 +303,25 @@ fn tagged_if_it_fits(value: &str, tag: &str, inner_width: usize) -> String {
 
 /// Value color is derived from the sigil so each row reads as one unit.
 fn audit_row(label: &str, value: &str, sigil: Sigil, inner_width: usize) -> Line<'static> {
+    // A success mark belongs to a value, never to one still being looked up.
+    let (value, sigil) = match (constants::is_pending(value), sigil) {
+        (true, Sigil::OkMuted) => ("checking…", Sigil::NotApplicable),
+        (true, sigil) => ("checking…", sigil),
+        (false, sigil) => (value, sigil),
+    };
     let label_col = if label_width(inner_width) == LABEL_COLUMN_WIDTH {
         format!("{label:<10}: ")
     } else {
         format!("{:<5} ", short_label(label))
     };
     let value_budget = value_budget(inner_width);
-    let value_truncated = crate::ui::helpers::truncate_to_width(value, value_budget);
-    let value_chars = value_truncated.chars().count();
-    let padding = " ".repeat(value_budget.saturating_sub(value_chars));
+    // A shortened value keeps a space before the sigil so the two do not merge.
+    let value_truncated = if value.width() > value_budget {
+        crate::ui::helpers::truncate_to_width(value, value_budget.saturating_sub(1))
+    } else {
+        value.to_string()
+    };
+    let padding = " ".repeat(value_budget.saturating_sub(value_truncated.width()));
 
     let sigil_col = format!("{} ", sigil.glyph());
 
@@ -638,7 +649,7 @@ pub(super) fn render(frame: &mut Frame, app: &App, area: Rect) {
         Style::default().fg(theme::current().border_default)
     };
 
-    if app.effective_flipped(&crate::app::FocusedPanel::Security) {
+    if app.is_flipped(&crate::app::FocusedPanel::Security) {
         render_back(frame, app, area, border_style);
         return;
     }
@@ -661,7 +672,10 @@ pub(super) fn render(frame: &mut Frame, app: &App, area: Rect) {
         .padding(Padding::horizontal(1))
         .title(" Security Guard ");
     if verdict != Verdict::Protected {
-        block = block.title_bottom(crate::ui::helpers::border_hint(constants::FLIP_WHY_HINT));
+        block = block.title_bottom(crate::ui::helpers::border_hint(
+            constants::FLIP_WHY_HINT,
+            area.width,
+        ));
     }
 
     let inner = block.inner(area);
@@ -834,7 +848,7 @@ fn compact_to_fit(audit: Vec<Line<'static>>, available_height: usize) -> Vec<Lin
 /// placeholders.
 ///
 /// Parsing is the whole test, and deliberately so: `detecting…`,
-/// `unavailable`, `Fetching...`, an error string and the empty string all
+/// `unavailable`, `Fetching…`, an error string and the empty string all
 /// fail it, so no list of placeholder spellings has to be kept in sync here.
 /// Before this, a probe that had given up stored the word `unavailable` in
 /// the exit-address field and the row compared that word against the real
@@ -1017,12 +1031,7 @@ fn build_protected_audit(s: &PanelState) -> Vec<Line<'static>> {
         lines.push(section_header("Defense"));
     }
 
-    let (ks_sigil, ks_subline) = killswitch_visuals(s.killswitch_mode, s.killswitch_state);
-    let ks_value = killswitch_value(s.killswitch_mode, s.killswitch_state);
-    lines.push(audit_row("Killswitch", &ks_value, ks_sigil, w));
-    if let Some(why) = ks_subline {
-        lines.extend(alarm_subline(why, w));
-    }
+    push_killswitch_row(&mut lines, s.killswitch_mode, s.killswitch_state, w);
 
     let cipher_strength = classify_cipher(&s.encryption);
     let encryption_value = format!("{} · {}", s.encryption, cipher_strength.label());
@@ -1082,12 +1091,7 @@ fn build_partial_audit(s: &PanelState) -> Vec<Line<'static>> {
         lines.push(section_header("Defense"));
     }
 
-    let (ks_sigil, ks_subline) = killswitch_visuals(s.killswitch_mode, s.killswitch_state);
-    let ks_value = killswitch_value(s.killswitch_mode, s.killswitch_state);
-    lines.push(audit_row("Killswitch", &ks_value, ks_sigil, w));
-    if let Some(why) = ks_subline {
-        lines.extend(alarm_subline(why, w));
-    }
+    push_killswitch_row(&mut lines, s.killswitch_mode, s.killswitch_state, w);
 
     if s.encryption != "N/A" {
         let cipher_strength = classify_cipher(&s.encryption);
@@ -1117,19 +1121,14 @@ fn build_exposed_audit(app: &App, inner_width: u16) -> Vec<Line<'static>> {
     // (no tunnel masking anything). Showing both rows side-by-side
     // with the same IP IS the alarm visualization: "your exit IP IS
     // your real IP".
-    let exposed_ip = if constants::is_pending(&app.runtime.public_ip) {
-        "checking…".to_string()
-    } else {
-        app.runtime.public_ip.clone()
-    };
     // "No tunnel" is Vortix's own bookkeeping, and the kernel can disagree: a
     // VPN started outside Vortix still carries the egress, which made this
     // panel present that VPN's exit address as the reader's real IP. The
     // equality is only an alarm when it is genuinely unmasked traffic.
     let exposed_ip = if app.default_route_is_tunnel() {
-        "checking…".to_string()
+        String::new()
     } else {
-        exposed_ip
+        app.runtime.public_ip.clone()
     };
 
     let v6_ip = app
@@ -1185,15 +1184,12 @@ fn build_exposed_audit(app: &App, inner_width: u16) -> Vec<Line<'static>> {
 
     lines.push(Line::from(""));
 
-    lines.push(audit_row(
-        "Killswitch",
-        killswitch_mode_label(app.control_snapshot.kill_switch),
-        match app.control_snapshot.kill_switch {
-            KillSwitchMode::Off => Sigil::AlarmError,
-            _ => Sigil::OkMuted,
-        },
+    push_killswitch_row(
+        &mut lines,
+        app.control_snapshot.kill_switch,
+        app.control_snapshot.kill_switch_state,
         w,
-    ));
+    );
     // Shown only where it fits whole, so a short panel sheds it as one row.
     if CONNECT_HINT.chars().count() <= w {
         lines.push(Line::from(""));
@@ -1208,8 +1204,22 @@ fn build_exposed_audit(app: &App, inner_width: u16) -> Vec<Line<'static>> {
 
 // ── Killswitch row helpers ──────────────────────────────────────────────────
 
-fn killswitch_mode_label(mode: KillSwitchMode) -> &'static str {
-    mode.display_name()
+fn push_killswitch_row(
+    lines: &mut Vec<Line<'static>>,
+    mode: KillSwitchMode,
+    state: KillSwitchState,
+    w: usize,
+) {
+    let (sigil, why) = killswitch_visuals(mode, state);
+    lines.push(audit_row(
+        "Killswitch",
+        &killswitch_value(mode, state),
+        sigil,
+        w,
+    ));
+    if let Some(why) = why {
+        lines.extend(alarm_subline(why, w));
+    }
 }
 
 fn killswitch_value(mode: KillSwitchMode, state: KillSwitchState) -> String {
@@ -1275,7 +1285,10 @@ fn render_back(frame: &mut Frame, app: &App, area: Rect, border_style: Style) {
         .border_style(border_style)
         .padding(Padding::horizontal(1))
         .title(constants::TITLE_FLIP_EVIDENCE)
-        .title_bottom(crate::ui::helpers::border_hint(constants::FLIP_BACK_HINT));
+        .title_bottom(crate::ui::helpers::border_hint(
+            constants::FLIP_BACK_HINT,
+            area.width,
+        ));
 
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -1434,7 +1447,9 @@ fn dns_evidence(app: &App, s: &PanelState, w: usize) -> Vec<Line<'static>> {
             DnsSecurityStatus::NotRequested => {
                 "The profile sets no DNS, so queries use your normal resolver."
             }
-            DnsSecurityStatus::NotActive => "No tunnel: queries use your normal resolver.",
+            DnsSecurityStatus::NotActive => {
+                "No tunnel carries your internet: queries use your normal resolver."
+            }
         },
         w,
     ));
@@ -1521,6 +1536,65 @@ mod tests {
             .content
             .trim()
             .to_string()
+    }
+
+    /// A value still being looked up reads `checking…` and never carries a
+    /// success mark, in every verdict.
+    #[test]
+    fn a_pending_value_reads_checking_without_a_tick() {
+        let detecting = constants::MSG_DETECTING.to_string();
+        let mut s = baseline_protected_state(40);
+        s.public_ip.clone_from(&detecting);
+        s.ip_status = IpStatus::Pending;
+        s.dns_server.clone_from(&detecting);
+        s.dns_provider = None;
+        let lines = build_partial_audit(&s);
+        for label in ["Exit IP", "DNS"] {
+            assert!(row_named(&lines, label).contains("checking…"), "{label}");
+            assert_ne!(sigil_of(&lines, label), "✓", "{label}");
+        }
+
+        let mut app = App::new_test();
+        app.runtime.public_ip.clone_from(&detecting);
+        app.runtime.dns_server = detecting;
+        let lines = build_exposed_audit(&app, 40);
+        for label in ["Real IP", "DNS"] {
+            assert!(row_named(&lines, label).contains("checking…"), "{label}");
+            assert_ne!(sigil_of(&lines, label), "✓", "{label}");
+        }
+    }
+
+    /// With no VPN up the kill switch row still reports its state, as the
+    /// header does: a failed firewall is not shown as a working mode.
+    #[test]
+    fn the_exposed_kill_switch_row_reports_its_state() {
+        for (mode, state, value) in [
+            (
+                KillSwitchMode::AlwaysOn,
+                KillSwitchState::Degraded,
+                "Degraded",
+            ),
+            (
+                KillSwitchMode::Auto,
+                KillSwitchState::Blocking,
+                "VPN dropped",
+            ),
+            (
+                KillSwitchMode::AlwaysOn,
+                KillSwitchState::Blocking,
+                "VPN-only",
+            ),
+        ] {
+            let mut app = App::new_test();
+            let snapshot = std::sync::Arc::make_mut(&mut app.control_snapshot);
+            snapshot.kill_switch = mode;
+            snapshot.kill_switch_state = state;
+            let lines = build_exposed_audit(&app, 40);
+            let row = row_named(&lines, "Killswitch");
+            assert!(row.contains(value), "{row}");
+            let (sigil, _) = killswitch_visuals(mode, state);
+            assert_eq!(sigil_of(&lines, "Killswitch"), sigil.glyph(), "{row}");
+        }
     }
 
     /// The address the probe last returned is not a statement about now.
@@ -2754,5 +2828,24 @@ mod tests {
             !out.contains("Not enforced"),
             "old IPv6 explainer must be gone:\n{out}"
         );
+    }
+}
+
+#[cfg(test)]
+mod gutter_tests {
+    #[test]
+    fn a_shortened_value_does_not_touch_its_sigil() {
+        let line = super::audit_row(
+            "Exit IPv6",
+            "2401:4900:89ab:cdef:1234:5678:9abc:def0",
+            super::Sigil::AlarmWarn,
+            23,
+        );
+        let text: String = line
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect();
+        assert!(text.contains(" ⚠"), "{text:?}");
     }
 }

@@ -47,6 +47,24 @@ pub(crate) struct PreparedProfileImport {
     raw_body: Zeroizing<Box<[u8]>>,
 }
 
+/// Why a file with this extension cannot be a profile.
+fn unsupported_file_type(extension: &str) -> String {
+    let file_type = if extension.is_empty() {
+        "no extension".to_string()
+    } else {
+        format!(".{extension}")
+    };
+    let unzip = if extension == "zip" {
+        "; unzip it and import the folder"
+    } else {
+        ""
+    };
+    format!(
+        "Unsupported file type: {file_type} (expected .conf, .ovpn or {}){unzip}",
+        crate::mesh::MeshDriver::extensions()
+    )
+}
+
 pub(crate) fn prepare_profile_import(
     path: &Path,
     profiles_dir: &Path,
@@ -84,33 +102,29 @@ pub(crate) fn prepare_profile_import(
         .unwrap_or("")
         .to_lowercase();
 
-    // Read the file content first (needed for content-based detection)
-    let content = fs::read_to_string(path).map_err(|e| {
-        logger::log(
-            LogLevel::Error,
-            "IMPORT",
-            format!("Failed to read file: {e}"),
-        );
-        format!("Failed to read file: {e}")
-    })?;
+    let mesh = crate::mesh::MeshDriver::from_extension(&extension);
+    if !matches!(extension.as_str(), "conf" | "ovpn") && mesh.is_none() {
+        return Err(unsupported_file_type(&extension));
+    }
 
-    let protocol = match extension.as_str() {
-        "ovpn" => ProtocolKind::OpenVpn,
-        "conf" => crate::profile::detect_conf_protocol(&content)?,
-        other => {
-            let Some(driver) = crate::mesh::MeshDriver::from_extension(other) else {
-                logger::log(
-                    LogLevel::Error,
-                    "IMPORT",
-                    format!("Unsupported file type: .{extension}"),
-                );
-                return Err(format!(
-                    "Unsupported file type: .{extension} (expected .conf, .ovpn or {})",
-                    crate::mesh::MeshDriver::extensions()
-                ));
-            };
-            ProtocolKind::Mesh(driver)
-        }
+    let mut content = fs::read_to_string(path).map_err(|e| {
+        let message = if e.kind() == std::io::ErrorKind::InvalidData {
+            "The file is not text, so it is not a VPN profile".to_string()
+        } else {
+            format!("Failed to read file: {e}")
+        };
+        logger::log(LogLevel::Error, "IMPORT", message.as_str());
+        message
+    })?;
+    // Windows editors add a byte-order mark that wg-quick does not skip.
+    if content.starts_with('\u{feff}') {
+        content.drain(..'\u{feff}'.len_utf8());
+    }
+
+    let protocol = match (extension.as_str(), mesh) {
+        (_, Some(driver)) => ProtocolKind::Mesh(driver),
+        ("ovpn", None) => ProtocolKind::OpenVpn,
+        _ => crate::profile::detect_conf_protocol(&content)?,
     };
 
     if protocol == ProtocolKind::WireGuard {
@@ -119,7 +133,7 @@ pub(crate) fn prepare_profile_import(
             .and_then(|stem| stem.to_str())
             .ok_or_else(|| "WireGuard profile filename is not valid UTF-8".to_string())?;
         crate::profile::validate_wireguard_interface_name(interface_name).map_err(|reason| {
-            format!("{reason}. Rename the file (for example, to wg07.conf) and import it again")
+            format!("'{interface_name}' is not a usable profile name. {reason}. Rename the file (for example, to wg07.conf) and import it again")
         })?;
     }
 
@@ -130,6 +144,8 @@ pub(crate) fn prepare_profile_import(
         ProtocolKind::Mesh(_) => parse_mesh_config(&content, path)?,
     };
 
+    crate::profile::validate_profile_name(&name)
+        .map_err(|reason| format!("{reason}. Rename the file and import it again"))?;
     let dest_filename = format!("{name}.{extension}");
 
     // Ensure unique destination path to avoid overwriting existing profiles
@@ -419,7 +435,7 @@ fn derive_location_from_name(name: &str) -> String {
 /// Load all profiles from the profiles directory
 #[must_use]
 pub fn load_profiles() -> Vec<VpnProfile> {
-    logger::log(LogLevel::Debug, "PROFILE", "Loading profiles from disk...");
+    logger::log(LogLevel::Debug, "PROFILE", "Loading profiles from disk…");
 
     let Ok(profiles_dir) = get_profiles_dir() else {
         logger::log(
@@ -511,29 +527,25 @@ pub(crate) fn load_profiles_from(profiles_dir: &Path) -> Vec<VpnProfile> {
         }
     }
 
-    let wg_count = profiles
+    let mut counts = std::collections::BTreeMap::<String, usize>::new();
+    for profile in &profiles {
+        *counts.entry(profile.protocol.to_string()).or_default() += 1;
+    }
+    let mut parts = counts
         .iter()
-        .filter(|p| matches!(p.protocol, ProtocolKind::WireGuard))
-        .count();
-    let ovpn_count = profiles
-        .iter()
-        .filter(|p| matches!(p.protocol, ProtocolKind::OpenVpn))
-        .count();
-
+        .map(|(protocol, count)| format!("{count} {protocol}"))
+        .collect::<Vec<_>>();
+    if errors > 0 {
+        parts.push(format!("{errors} skipped"));
+    }
     logger::log(
         LogLevel::Info,
         "PROFILE",
-        format!(
-            "Loaded {} profiles ({} WireGuard, {} OpenVPN{})",
-            profiles.len(),
-            wg_count,
-            ovpn_count,
-            if errors > 0 {
-                format!(", {errors} skipped")
-            } else {
-                String::new()
-            }
-        ),
+        if parts.is_empty() {
+            "Loaded 0 profiles".to_string()
+        } else {
+            format!("Loaded {} profiles ({})", profiles.len(), parts.join(", "))
+        },
     );
 
     profiles
@@ -557,43 +569,36 @@ pub fn get_profiles_dir() -> std::io::Result<std::path::PathBuf> {
     Ok(path)
 }
 
-/// Returns a unique path by appending (n) if the file already exists.
-///
-/// # Arguments
-///
-/// * `dir` - Directory to check in
-/// * `filename` - Desired filename
-///
-/// # Returns
-///
-/// A `PathBuf` that does not currently exist.
+/// `dir/filename`, or `dir/<stem>_<n>.<ext>` with the first free `n`. A
+/// `.conf` stem is the `WireGuard` interface name, so it is shortened to keep
+/// the suffixed name within the interface-name limit.
 #[must_use]
 pub fn get_unique_path(dir: &std::path::Path, filename: &str) -> std::path::PathBuf {
-    let mut path = dir.join(filename);
-    let mut counter = 1;
-
     let path_obj = std::path::Path::new(filename);
     let stem = path_obj
         .file_stem()
         .map_or(filename, |s| s.to_str().unwrap_or(filename));
-    let ext = path_obj.extension().map(|e| e.to_str().unwrap_or(""));
-
-    // Use underscores instead of parentheses to keep filenames valid as
-    // network interface names (wg-quick uses the filename as the interface).
+    let ext = path_obj
+        .extension()
+        .and_then(|e| e.to_str())
+        .filter(|e| !e.is_empty());
+    let mut path = dir.join(filename);
+    let mut counter = 1;
     while path.exists() {
-        let new_name = if let Some(e) = ext {
-            if e.is_empty() {
-                format!("{stem}_{counter}")
-            } else {
-                format!("{stem}_{counter}.{e}")
+        let suffix = format!("_{counter}");
+        let mut keep = stem.len();
+        if ext == Some("conf") {
+            keep = keep.min(
+                crate::profile::MAX_WIREGUARD_INTERFACE_NAME_BYTES.saturating_sub(suffix.len()),
+            );
+            while !stem.is_char_boundary(keep) {
+                keep -= 1;
             }
-        } else {
-            format!("{stem}_{counter}")
-        };
-        path = dir.join(new_name);
+        }
+        let base = format!("{}{suffix}", &stem[..keep]);
+        path = dir.join(ext.map_or(base.clone(), |e| format!("{base}.{e}")));
         counter += 1;
     }
-
     path
 }
 
@@ -763,6 +768,24 @@ proto udp
     }
 
     #[test]
+    fn importing_a_zip_or_binary_file_says_what_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let binary = [0x50, 0x4b, 0x03, 0x04, 0xff, 0xfe, 0x00, 0x9c];
+        let zip = dir.path().join("mullvad.zip");
+        std::fs::write(&zip, binary).unwrap();
+        let error = import_profile(&zip).unwrap_err();
+        assert!(
+            error.contains(".zip") && error.contains("unzip it"),
+            "{error}"
+        );
+
+        let conf = dir.path().join("blob.conf");
+        std::fs::write(&conf, binary).unwrap();
+        let error = import_profile(&conf).unwrap_err();
+        assert!(error.contains("not text"), "{error}");
+    }
+
+    #[test]
     fn prepare_import_rejects_wireguard_filename_that_wg_quick_cannot_use() {
         let source = tempfile::tempdir().unwrap();
         let profiles = tempfile::tempdir().unwrap();
@@ -777,6 +800,7 @@ proto udp
             panic!("invalid WireGuard filename must be rejected");
         };
 
+        assert!(error.contains("'07-wireguard-split-ip' is not a usable profile name"));
         assert!(error.contains("1–15 characters"));
         assert!(error.contains("Rename the file"));
         assert!(error.contains("wg07.conf"));
@@ -972,6 +996,17 @@ MIIDqzCCApOgAwIB...
         std::fs::write(dir.path().join("test_1.conf"), "also existing").unwrap();
         let path2 = get_unique_path(dir.path(), "test.conf");
         assert_eq!(path2.file_name().unwrap(), "test_2.conf");
+    }
+
+    #[test]
+    fn a_duplicate_wireguard_name_stays_a_valid_interface_name() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("abcdefghijklmno.conf"), "").unwrap();
+        let path = get_unique_path(dir.path(), "abcdefghijklmno.conf");
+        assert_eq!(path.file_name().unwrap(), "abcdefghijklm_1.conf");
+        std::fs::write(dir.path().join("long-openvpn-name.ovpn"), "").unwrap();
+        let path = get_unique_path(dir.path(), "long-openvpn-name.ovpn");
+        assert_eq!(path.file_name().unwrap(), "long-openvpn-name_1.ovpn");
     }
 
     #[test]

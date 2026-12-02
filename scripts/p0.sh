@@ -160,7 +160,15 @@ tui_start() { # cols rows — returns once the VPN service is ready for keys
 }
 key() { $TM send-keys -t vortix-p0 "$@"; sleep "${DELAY:-2}"; }
 frame() { $TM capture-pane -p -t vortix-p0 2>/dev/null; }
-tui_stop() { $TM send-keys -t vortix-p0 q 2>/dev/null; sleep 2; $TM kill-server 2>/dev/null; }
+tui_stop() { # returns once the TUI has exited, so its lifecycle lock is free for the next command
+    local pane pid i
+    # the TUI's own pane: S1 opens a second window, which becomes the active one
+    pane=$($TM list-panes -s -t vortix-p0 -F '#{pane_id} #{pane_pid}' 2>/dev/null | head -1)
+    pid=${pane#* } pane=${pane%% *}
+    [ -n "$pane" ] && $TM send-keys -t "$pane" q 2>/dev/null
+    for i in $(seq 50); do [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null || break; sleep 0.2; done
+    $TM kill-server 2>/dev/null
+}
 type_secret() { # paste a value through a tmux buffer: stdin, never a process argument
     printf '%s' "$1" | $TM load-buffer -b p0 -
     $TM paste-buffer -d -b p0 -t vortix-p0
@@ -278,7 +286,8 @@ S5() { # exit IP and the real-IP cache: P0-29
 S6() { # vpn-only: P0-21 — one short blocked window, between down and off
     need S6 FULL && may_block S6 || return
     local start
-    vx up "$FULL" >/dev/null 2>&1
+    # Without the tunnel, vpn-only blocks correctly and the egress check below misleads.
+    check S6 "up $FULL exits 0" test "$(rc vx up "$FULL" --timeout 60)" = 0
     vx killswitch vpn-only >/dev/null
     check S6 "vpn-only passes traffic through the tunnel" test "$(egress)" = 200
     check S6 "vpn-only installs firewall rules" test "$(fw_rules)" -gt 0

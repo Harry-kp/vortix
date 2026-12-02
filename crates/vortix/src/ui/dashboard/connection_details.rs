@@ -37,7 +37,7 @@ pub(super) fn render(frame: &mut Frame, app: &App, area: Rect) {
     // user is browsing other panels).
     let focused_profile_id = app.focused_profile_id();
 
-    if app.effective_flipped(&crate::app::FocusedPanel::ConnectionDetails) {
+    if app.is_flipped(&crate::app::FocusedPanel::ConnectionDetails) {
         render_back(frame, app, focused_profile_id.as_ref(), area, border_style);
         return;
     }
@@ -48,10 +48,16 @@ pub(super) fn render(frame: &mut Frame, app: &App, area: Rect) {
         .borders(Borders::ALL)
         .border_style(border_style)
         .padding(Padding::horizontal(1))
-        .title(" Connection Details ");
+        .title(helpers::panel_title(
+            &[" Connection Details ", " Details "],
+            area.width,
+        ));
     // The back lists routes and peers once the focused profile has a tunnel.
     if focused_snap.is_some() {
-        block = block.title_bottom(helpers::border_hint(constants::FLIP_ROUTES_HINT));
+        block = block.title_bottom(helpers::border_hint(
+            constants::FLIP_ROUTES_HINT,
+            area.width,
+        ));
     }
 
     let inner = block.inner(area);
@@ -113,6 +119,26 @@ fn vpn_ip_line(details: &DetailedConnectionInfo) -> Line<'_> {
     ])
 }
 
+/// The `Exit` row: the egress ISP and its location, each only once known;
+/// the caller fits it to the panel.
+fn exit_line(app: &App, width: usize) -> Line<'static> {
+    use unicode_width::UnicodeWidthStr;
+    let known = |value: &str| (!constants::is_unknown(value)).then(|| value.to_string());
+    let available = width.saturating_sub(10 + 3);
+    let (value, color) = match (known(&app.runtime.isp), known(&app.runtime.location)) {
+        (Some(isp), Some(location)) => {
+            let isp_budget = available * 60 / 100;
+            let isp = helpers::truncate_to_width(&isp, isp_budget);
+            let location =
+                helpers::truncate_to_width(&location, available.saturating_sub(isp.width()));
+            (format!("{isp} ({location})"), theme::current().text_primary)
+        }
+        (Some(one), None) | (None, Some(one)) => (one, theme::current().text_primary),
+        (None, None) => ("checking…".to_string(), theme::current().text_secondary),
+    };
+    helpers::detail_row("Exit    : ", value, color)
+}
+
 /// The `Transfer` row: rx/tx counters and the tunnel MTU.
 fn transfer_line<'a>(details: &'a DetailedConnectionInfo, mtu_str: &'a str) -> Line<'a> {
     Line::from(vec![
@@ -154,7 +180,7 @@ fn quality_rows(app: &App, is_focused_primary: bool) -> Vec<Line<'static>> {
         ) {
             QualityLevel::Unknown => ("UNKNOWN", theme::current().text_secondary),
             QualityLevel::Poor => ("POOR", theme::current().error),
-            QualityLevel::Fair => ("FAIR", theme::current().yellow),
+            QualityLevel::Fair => ("FAIR", theme::current().warning),
             QualityLevel::Excellent => ("EXCELLENT", theme::current().success),
         };
 
@@ -174,12 +200,14 @@ fn quality_rows(app: &App, is_focused_primary: bool) -> Vec<Line<'static>> {
         let jitter_color = if app.runtime.jitter_ms < 5 {
             theme::current().success
         } else if app.runtime.jitter_ms < 15 {
-            theme::current().yellow
+            theme::current().warning
         } else {
             theme::current().error
         };
         let loss_color = if app.runtime.packet_loss < 1.0 {
             theme::current().success
+        } else if app.runtime.packet_loss < 5.0 {
+            theme::current().warning
         } else {
             theme::current().error
         };
@@ -290,26 +318,7 @@ fn render_connected(
     // only on the primary; the Server row above still names the
     // tunnel's endpoint regardless.
     if is_focused_primary {
-        let label_overhead = 10 + 2 + 1;
-        let available = (inner.width as usize).saturating_sub(label_overhead);
-        let isp_budget = (available * 60 / 100).min(available);
-        let loc_budget = available.saturating_sub(isp_budget);
-        text.push(Line::from(vec![
-            Span::styled(
-                "Exit    : ",
-                Style::default().fg(theme::current().text_secondary),
-            ),
-            Span::styled(
-                crate::ui::helpers::truncate_to_width(&app.runtime.isp, isp_budget),
-                Style::default().fg(theme::current().text_primary),
-            ),
-            Span::styled(" (", Style::default().fg(theme::current().text_secondary)),
-            Span::styled(
-                crate::ui::helpers::truncate_to_width(&app.runtime.location, loc_budget),
-                Style::default().fg(theme::current().text_primary),
-            ),
-            Span::styled(")", Style::default().fg(theme::current().text_secondary)),
-        ]));
+        text.push(exit_line(app, inner.width as usize));
     }
 
     let crypto = if is_openvpn {
@@ -330,7 +339,7 @@ fn render_connected(
         } else {
             crypto
         },
-        theme::current().yellow,
+        theme::current().text_primary,
     ));
 
     // Any degraded reason, in the words the CLI uses.
@@ -381,11 +390,16 @@ fn render_transitional(frame: &mut Frame, app: &App, inner: Rect, snap: &TunnelV
                     "Connecting"
                 }
                 .to_string(),
-                theme::current().yellow,
+                theme::current().warning,
             )
         }
-        Phase::Waiting { .. } => ("Reconnecting".to_string(), theme::current().yellow),
-        Phase::Stopping => ("Disconnecting".to_string(), theme::current().text_secondary),
+        Phase::Waiting { .. } => (
+            crate::ui::sigils::sigil(super::sidebar::status_sigil_id(snap, None))
+                .label
+                .to_string(),
+            theme::current().warning,
+        ),
+        Phase::Stopping => ("Disconnecting".to_string(), theme::current().warning),
         Phase::AwaitingCredentials => ("Awaiting input".to_string(), theme::current().warning),
         Phase::Up => ("Pending".to_string(), theme::current().text_secondary),
     };
@@ -419,10 +433,10 @@ fn render_transitional(frame: &mut Frame, app: &App, inner: Rect, snap: &TunnelV
         text.push(awaiting_input_hint());
     }
 
-    // Tab-cycle hint when N>1 .
+    // With several tunnels, say how to show another one here.
     if app.tunnel_count() > 1 {
         text.push(Line::from(vec![Span::styled(
-            "Press [Tab] to cycle focused tunnel",
+            "Select another tunnel in Profiles (j/k)",
             Style::default().fg(theme::current().text_secondary),
         )]));
     }
@@ -589,12 +603,18 @@ fn render_disconnected(frame: &mut Frame, app: &App, inner: Rect) {
 ///   but another tunnel currently holds it; "yielded" is the plain-
 ///   English equivalent of the prior "suppressed"
 /// * `Reconnecting via <last role>` — while the tunnel waits to retry
+/// * `Stopped via <last role>` — once it no longer retries
 fn role_line(role: &Role, phase: Phase) -> Line<'static> {
-    if matches!(phase, Phase::Waiting { .. }) {
+    if let Phase::Waiting { retry_at } = phase {
+        let state = if retry_at.is_some() {
+            "Reconnecting"
+        } else {
+            "Stopped"
+        };
         return helpers::detail_row(
             "Role    : ",
-            format!("Reconnecting via {}", role_kind_label(role)),
-            theme::current().yellow,
+            format!("{state} via {}", role_kind_label(role)),
+            theme::current().warning,
         );
     }
     let (value, color) = match role {
@@ -620,13 +640,13 @@ fn role_line(role: &Role, phase: Phase) -> Line<'static> {
             } else {
                 format!("Split tunnel ({}, yielded)", format_role_cidrs(allowed_ips))
             },
-            theme::current().yellow,
+            theme::current().warning,
         ),
     };
     helpers::detail_row("Role    : ", value, color)
 }
 
-/// Short label for a role used inside "Reconnecting via …".
+/// Short label for a role used inside "Reconnecting via …" and "Stopped via …".
 const fn role_kind_label(role: &Role) -> &'static str {
     match role {
         Role::Primary { .. } => "Primary",
@@ -658,39 +678,13 @@ fn awaiting_input_hint() -> Line<'static> {
     ])
 }
 
-/// Persistent fwmark warning.
-///
-/// Render the warning when **all** of the following hold:
-/// * focused tunnel's profile uses `WireGuard`
-/// * focused tunnel is *not* the primary (i.e., it's a secondary)
-/// * the engine snapshot currently has a primary tunnel (`engine snapshot.primary()` ↔
-///   the kernel default route holder)
-/// * the focused tunnel's on-disk config does not declare any `FwMark`
-///   directive
-///
-/// Returns `None` when any condition fails — the line is conjunctive.
+/// Persistent fwmark warning for a `WireGuard` secondary without `FwMark`
+/// while another tunnel holds the default route.
 fn fwmark_warning_line(app: &App, snap: &TunnelView) -> Option<Line<'static>> {
-    // Bail if focused tunnel is the primary (warning only applies to
-    // secondaries that are at fwmark-hijack risk against the primary).
-    let primary = app.primary_id()?;
-    if primary == &snap.profile_id {
-        return None;
-    }
-
-    // Look up the profile to learn protocol + config path.
-    let profile = app
-        .runtime
-        .profiles
-        .iter()
-        .find(|p| p.id == snap.profile_id)?;
-    if profile.protocol != ProtocolKind::WireGuard {
-        return None;
-    }
-
-    // Best-effort config read. If the file is unreadable we don't render
-    // the warning (no signal == no false positive).
-    let raw = std::fs::read_to_string(&profile.config_path).ok()?;
-    if config_has_fwmark(&raw) {
+    if snap.protocol != ProtocolKind::WireGuard
+        || snap.fwmark
+        || app.primary_id()? == &snap.profile_id
+    {
         return None;
     }
 
@@ -707,26 +701,6 @@ fn fwmark_warning_line(app: &App, snap: &TunnelView) -> Option<Line<'static>> {
             Style::default().fg(theme::current().text_secondary),
         ),
     ]))
-}
-
-/// `true` when the raw WG config text contains a `FwMark` directive
-/// (case-insensitive, ignoring leading whitespace and `#`-comment lines).
-fn config_has_fwmark(raw: &str) -> bool {
-    for line in raw.lines() {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with('#') || trimmed.starts_with(';') {
-            continue;
-        }
-        // Match `FwMark` followed by optional whitespace and `=`.
-        let lower = trimmed.to_ascii_lowercase();
-        if let Some(rest) = lower.strip_prefix("fwmark") {
-            let rest = rest.trim_start();
-            if rest.starts_with('=') {
-                return true;
-            }
-        }
-    }
-    false
 }
 
 /// Wide enough (zoomed) for every column; narrower, one short status each.
@@ -762,7 +736,7 @@ fn render_back(
             &title,
             usize::from(area.width.saturating_sub(2)),
         ))
-        .title_bottom(helpers::border_hint(constants::FLIP_BACK_HINT));
+        .title_bottom(helpers::border_hint(constants::FLIP_BACK_HINT, area.width));
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let width = usize::from(inner.width);
@@ -804,7 +778,7 @@ fn render_back(
     app.routes_max_scroll.set(max);
     // A list longer than the panel says how to scroll it, on the bottom border.
     if max > 0 && area.width > 16 {
-        let hint = helpers::border_hint(" j/k scroll ");
+        let hint = helpers::border_hint(" j/k scroll ", area.width);
         let at = Rect::new(area.x + 1, area.bottom().saturating_sub(1), 12, 1);
         frame.render_widget(hint, at);
     }
@@ -953,7 +927,7 @@ mod tests {
     use crate::profile::ProfileId;
     use crate::profile::ProtocolKind;
     use std::path::PathBuf;
-    use std::time::{Duration, SystemTime};
+    use std::time::Duration;
     use tempfile::TempDir;
 
     fn v4(s: &str) -> Cidr {
@@ -1027,6 +1001,70 @@ mod tests {
         }
     }
 
+    /// Details is 18 columns wide in a 60-column terminal: a key hint that
+    /// does not fit its bottom border is left out rather than cut to "] routes".
+    #[test]
+    fn a_border_hint_shows_whole_or_not_at_all() {
+        let mut app = App::new_test();
+        app.runtime
+            .profiles
+            .push(make_profile("corp", PathBuf::from("/tmp/corp.conf")));
+        app.profile_list_state.select(Some(0));
+        app.set_tunnels_for_test(
+            vec![crate::app::connection::test_view(
+                "corp",
+                crate::control::Phase::Up,
+            )],
+            Some(ProfileId::new("corp")),
+        );
+        let wide = render_to_string(&mut app, 30, 10);
+        assert!(wide.contains(constants::FLIP_ROUTES_HINT.trim()), "{wide}");
+        let narrow = render_to_string(&mut app, 18, 10);
+        assert!(!narrow.contains("routes"), "{narrow}");
+        assert!(
+            narrow.starts_with("┌ Details ─"),
+            "the title drops a word: {narrow}"
+        );
+    }
+
+    /// Until the exit is looked up the row says so, and a part that is not
+    /// known yet leaves no empty brackets behind.
+    #[test]
+    fn the_exit_row_shows_only_what_is_known() {
+        let mut app = App::new_test();
+        app.runtime
+            .profiles
+            .push(make_profile("corp", PathBuf::from("/tmp/corp.conf")));
+        app.profile_list_state.select(Some(0));
+        app.set_tunnels_for_test(
+            vec![crate::app::connection::test_view(
+                "corp",
+                crate::control::Phase::Up,
+            )],
+            Some(ProfileId::new("corp")),
+        );
+        let exit_row = |app: &mut App| {
+            render_to_string(app, 60, 12)
+                .lines()
+                .find(|line| line.contains("Exit"))
+                .unwrap_or_default()
+                .to_string()
+        };
+        app.runtime.isp = constants::MSG_DETECTING.into();
+        app.runtime.location = constants::MSG_DETECTING.into();
+        let row = exit_row(&mut app);
+        assert!(
+            row.contains("checking…") && !row.contains("Detecting"),
+            "{row}"
+        );
+        app.runtime.isp = "M247".into();
+        app.runtime.location = String::new();
+        let row = exit_row(&mut app);
+        assert!(row.contains("M247") && !row.contains('('), "{row}");
+        app.runtime.location = "Frankfurt, DE".into();
+        assert!(exit_row(&mut app).contains("M247 (Frankfurt, DE)"));
+    }
+
     /// Connection Details is 26 columns wide in an 80-column terminal.
     #[test]
     fn a_long_config_path_keeps_its_file_name_at_80_columns() {
@@ -1038,7 +1076,7 @@ mod tests {
         app.profile_list_state.select(Some(0));
         let out = render_to_string(&mut app, 26, 10);
         assert!(out.contains("…inline.ovpn"), "{out}");
-        assert!(out.contains("01-openvp..."), "{out}");
+        assert!(out.contains("01-openvpn-…"), "{out}");
     }
 
     /// Connection Details is 26 columns wide in an 80-column terminal.
@@ -1056,7 +1094,7 @@ mod tests {
             .lines()
             .find(|line| line.contains("ISP"))
             .expect("ISP row");
-        assert!(isp.contains("..."), "{out}");
+        assert!(isp.contains("…"), "{out}");
     }
 
     #[test]
@@ -1178,8 +1216,9 @@ mod tests {
             "{top}"
         );
         for _ in 0..20 {
-            app.handle_message(crate::message::Message::Scroll(
-                crate::message::ScrollMove::Down,
+            app.handle_key(crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::Char('j'),
+                crossterm::event::KeyModifiers::NONE,
             ));
         }
         let scrolled = back_at(&mut app, 100, 16);
@@ -1356,36 +1395,34 @@ mod tests {
             &Role::Primary {
                 allowed_ips: vec![v4("0.0.0.0/0")],
             },
-            Phase::Waiting { retry_at: None },
+            Phase::Waiting {
+                retry_at: Some(std::time::Instant::now()),
+            },
         );
         let s: String = l.spans.iter().map(|sp| sp.content.as_ref()).collect();
         assert!(s.contains("Reconnecting via Primary"), "got: {s}");
     }
 
-    // ───────────── config_has_fwmark ─────────────
-
+    /// Once retries run out nothing reconnects, so the panel says so and
+    /// names the key that does.
     #[test]
-    fn config_has_fwmark_recognises_directive() {
-        let cfg = "[Interface]\nAddress = 10.0.0.2/32\nFwMark = 51820\n";
-        assert!(config_has_fwmark(cfg));
-    }
-
-    #[test]
-    fn config_has_fwmark_case_insensitive() {
-        let cfg = "[Interface]\nfwmark = 0xca6c\n";
-        assert!(config_has_fwmark(cfg));
-    }
-
-    #[test]
-    fn config_has_fwmark_returns_false_when_missing() {
-        let cfg = "[Interface]\nAddress = 10.0.0.2/32\n[Peer]\nAllowedIPs = 10.0.0.0/8\n";
-        assert!(!config_has_fwmark(cfg));
-    }
-
-    #[test]
-    fn config_has_fwmark_ignores_comments() {
-        let cfg = "[Interface]\n# FwMark = 51820\n; FwMark = 999\n";
-        assert!(!config_has_fwmark(cfg));
+    fn a_tunnel_that_gave_up_reads_stopped_not_reconnecting() {
+        let mut app = App::new_test();
+        app.runtime
+            .profiles
+            .push(make_profile("corp", PathBuf::from("/tmp/corp.conf")));
+        app.profile_list_state.select(Some(0));
+        app.set_tunnels_for_test(
+            vec![crate::app::connection::test_view(
+                "corp",
+                Phase::Waiting { retry_at: None },
+            )],
+            Some(ProfileId::new("corp")),
+        );
+        let out = render_to_string(&mut app, 40, 12);
+        assert!(out.contains("Stopped — press r"), "{out}");
+        assert!(out.contains("Stopped via"), "{out}");
+        assert!(!out.contains("Reconnecting"), "{out}");
     }
 
     // ───────────── render: focus-driven snapshot lookup ─────────────
@@ -1506,16 +1543,6 @@ mod tests {
     // ───────────── fwmark warning conjunctive condition ─────────────
 
     #[test]
-    fn fwmark_warning_suppressed_when_secondary_config_has_fwmark() {
-        // Even if primary holds 0/0, a secondary that *does* declare
-        // FwMark in its config should NOT trigger the warning. Pure-
-        // function check via config_has_fwmark covered above; this test
-        // documents the boolean intent.
-        let cfg = "[Interface]\nFwMark = 51820\n";
-        assert!(config_has_fwmark(cfg));
-    }
-
-    #[test]
     fn focused_primary_renders_primary_role_with_zero_slash_zero() {
         let mut app = App::new_test();
         let dir = TempDir::new().expect("tmpdir");
@@ -1618,23 +1645,10 @@ mod tests {
         );
     }
 
+    /// The warning comes from the engine's parsed profile; the renderer reads no file.
     #[test]
-    fn fwmark_warning_renders_for_wg_secondary_when_primary_holds_default_and_no_fwmark() {
+    fn fwmark_warning_follows_the_parsed_profile_for_a_wg_secondary() {
         let mut app = App::new_test();
-        let dir = TempDir::new().expect("tmpdir");
-        let primary_cfg = dir.path().join("corp.conf");
-        std::fs::write(&primary_cfg, "[Interface]\nFwMark = 51820\n").unwrap();
-        let secondary_cfg = dir.path().join("lab.conf");
-        // Secondary config does NOT have FwMark.
-        std::fs::write(
-            &secondary_cfg,
-            "[Interface]\nAddress = 10.0.0.2/32\n[Peer]\nAllowedIPs = 10.0.0.0/8\n",
-        )
-        .unwrap();
-        app.runtime.profiles = vec![
-            make_profile("corp", primary_cfg),
-            make_profile("lab", secondary_cfg),
-        ];
         insert_connected(&mut app, "corp", "utun7", vec![v4("0.0.0.0/0")]);
         insert_connected(&mut app, "lab", "utun8", vec![v4("10.0.0.0/8")]);
         std::sync::Arc::make_mut(&mut app.control_snapshot).primary = Some(ProfileId::new("corp"));
@@ -1645,18 +1659,16 @@ mod tests {
         let s: String = l.spans.iter().map(|sp| sp.content.as_ref()).collect();
         assert!(s.contains("Fwmark"));
         assert!(s.contains("docs/usage.md"));
-        let _ = (Duration::from_secs(0), SystemTime::now());
+
+        let mut marked = lab_snap.clone();
+        marked.fwmark = true;
+        assert!(fwmark_warning_line(&app, &marked).is_none());
     }
 
     #[test]
     fn fwmark_warning_suppressed_when_focused_is_primary() {
         let mut app = App::new_test();
-        let dir = TempDir::new().expect("tmpdir");
-        let cfg = dir.path().join("corp.conf");
-        std::fs::write(&cfg, "[Interface]\nAddress = 10.0.0.2/32\n").unwrap();
-        app.runtime.profiles = vec![make_profile("corp", cfg)];
         insert_connected(&mut app, "corp", "utun7", vec![v4("0.0.0.0/0")]);
-
         std::sync::Arc::make_mut(&mut app.control_snapshot).primary = Some(ProfileId::new("corp"));
 
         let snap = app.tunnel(&ProfileId::new("corp")).expect("snap");

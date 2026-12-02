@@ -696,7 +696,9 @@ command_up() {
   doctl account get >/dev/null
   ensure_no_active_lab
 
-  local key_id name user_data id ipv4 ipv6 addresses created output keep_failed=0
+  local key_id ipv4 ipv6 addresses created output
+  # Globals: the EXIT trap below runs after this function's locals are gone.
+  keep_failed=0 id='' name='' user_data=''
   key_id=$(ssh_key_id)
   resolve_ssh_key_file
   name="vortix-vpn-lab-$(date -u +%Y%m%d-%H%M%S)"

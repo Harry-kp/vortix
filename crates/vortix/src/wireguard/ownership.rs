@@ -36,7 +36,7 @@ pub enum OwnershipError {
     UnsafePath,
     #[error("tunnel ownership record is missing")]
     Missing,
-    #[error("tunnel ownership record is stale or does not match current evidence")]
+    #[error("tunnel ownership record is stale or does not match the running tunnel")]
     Stale,
     #[error("tunnel ownership record exceeds its fixed bound")]
     Capacity,
@@ -62,6 +62,16 @@ struct WireGuardOwnershipRecord {
     teardown_config_identity: String,
     handshake: HandshakeEvidence,
     probe_receipts: Vec<ProbeReceipt>,
+}
+
+/// Written before `wg-quick up` and removed once the tunnel is recorded or
+/// gone, so an interface a killed run left mid-connect is known as Vortix's.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StartingRecord {
+    boot_scope: String,
+    owner_uid: u32,
+    pid: u32,
 }
 
 /// Validated exact capability used to reconstruct one kernel-tunnel handle.
@@ -262,6 +272,36 @@ impl TunnelOwnershipStore {
         }
     }
 
+    /// Record that process `pid` is about to start `profile_id`.
+    pub fn mark_starting(&self, profile_id: &ProfileId, pid: u32) -> Result<(), OwnershipError> {
+        let record = StartingRecord {
+            boot_scope: self.boot_scope.clone(),
+            owner_uid: self.owner_uid,
+            pid,
+        };
+        let bytes = serde_json::to_vec(&record).map_err(|_| OwnershipError::Malformed)?;
+        self.atomic_write_path(&self.starting_path(profile_id), &bytes)
+    }
+
+    pub fn clear_starting(&self, profile_id: &ProfileId) {
+        let _ = std::fs::remove_file(self.starting_path(profile_id));
+    }
+
+    /// A run of this boot and owner died while starting `profile_id`, so the
+    /// interface it left is Vortix's to remove.
+    #[must_use]
+    pub fn left_by_dead_run(&self, profile_id: &ProfileId) -> bool {
+        self.ensure_root()
+            .and_then(|()| self.read_private(&self.starting_path(profile_id)))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<StartingRecord>(&bytes).ok())
+            .is_some_and(|record| {
+                record.boot_scope == self.boot_scope
+                    && record.owner_uid == self.owner_uid
+                    && !crate::process::is_running(record.pid)
+            })
+    }
+
     fn ensure_root(&self) -> Result<(), OwnershipError> {
         let created = match std::fs::symlink_metadata(&self.root) {
             Ok(_) => false,
@@ -360,6 +400,11 @@ impl TunnelOwnershipStore {
 
     fn record_path(&self, profile_id: &ProfileId) -> PathBuf {
         self.root.join(format!("{}.json", record_key(profile_id)))
+    }
+
+    fn starting_path(&self, profile_id: &ProfileId) -> PathBuf {
+        self.root
+            .join(format!("{}.starting", record_key(profile_id)))
     }
 
     fn teardown_path(&self, profile_id: &ProfileId) -> PathBuf {
@@ -600,6 +645,25 @@ mod tests {
         assert!(store
             .remove_after_confirmed_absence(&profile.id, &[])
             .unwrap());
+    }
+
+    /// Only a dead run's marker, from this boot and owner, gives up an interface.
+    #[test]
+    fn a_starting_marker_names_only_a_dead_run_of_this_boot() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("runtime");
+        let store = TunnelOwnershipStore::new(&root, uid(), uid(), "boot-a").unwrap();
+        let profile = ProfileId::new("corp");
+        assert!(!store.left_by_dead_run(&profile), "no marker");
+        store.mark_starting(&profile, std::process::id()).unwrap();
+        assert!(!store.left_by_dead_run(&profile), "this process is alive");
+        let dead = u32::try_from(i32::MAX).unwrap();
+        store.mark_starting(&profile, dead).unwrap();
+        assert!(store.left_by_dead_run(&profile));
+        let next_boot = TunnelOwnershipStore::new(&root, uid(), uid(), "boot-b").unwrap();
+        assert!(!next_boot.left_by_dead_run(&profile));
+        store.clear_starting(&profile);
+        assert!(!store.left_by_dead_run(&profile));
     }
 
     #[test]

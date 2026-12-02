@@ -12,6 +12,7 @@ use crate::profile::ProfileId;
 /// faster; people cannot read a label that lasts a tenth of a second.
 const TRANSITION_MIN_VISIBLE: std::time::Duration = std::time::Duration::from_millis(600);
 
+pub(super) const CONTROL_READY_MESSAGE: &str = "VPN service ready. Press [x] for actions.";
 pub(super) const CONTROL_STARTING_MESSAGE: &str =
     "The VPN service is still starting. Try again in a moment.";
 
@@ -93,7 +94,7 @@ impl App {
         self.control = Some(control);
         self.control_starting = false;
         self.apply_control_snapshot(snapshot);
-        self.log("SUCCESS: VPN service ready. Press [x] for actions.");
+        self.log(CONTROL_READY_MESSAGE);
     }
 
     pub(crate) fn send(&mut self, command: Command) {
@@ -486,6 +487,7 @@ pub(crate) fn test_view(name: &str, phase: Phase) -> TunnelView {
         since: std::time::SystemTime::UNIX_EPOCH,
         routes: Vec::new(),
         dns: Vec::new(),
+        fwmark: false,
         details: crate::tunnel::DetailedConnectionInfo::default(),
         health: crate::tunnel::ConnectionHealth::default(),
     }

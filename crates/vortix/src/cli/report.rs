@@ -39,13 +39,15 @@ struct ReportInfo {
     config_toml_status: String,
     profile_counts: (u32, u32, u32),
     killswitch_state: String,
+    /// The newest session journal.
+    journal: Option<Journal>,
 }
 
 // ── Public entry point ──────────────────────────────────────────────────────
 
 /// Run the bug report flow: collect, preview, prompt, submit.
 pub fn run(config_dir: &Path, config_source: &str) {
-    println!("\nCollecting system information...\n");
+    println!("\nCollecting system information…\n");
 
     let info = collect_report(config_dir, config_source);
 
@@ -53,9 +55,14 @@ pub fn run(config_dir: &Path, config_source: &str) {
     print_preview(&info);
 
     // 2. Privacy notice
+    let (dim, reset) = if io::IsTerminal::is_terminal(&io::stdout()) {
+        ("\x1b[2m", "\x1b[0m")
+    } else {
+        ("", "")
+    };
     println!(
-        "  \x1b[2mNOT included: IP addresses, server endpoints, profile\n  \
-         names, auth credentials, DNS servers, log contents\x1b[0m\n"
+        "  {dim}NOT included: IP addresses, server endpoints, profile\n  \
+         names, auth credentials, DNS servers, log contents{reset}\n"
     );
 
     // 3. Read user description
@@ -103,9 +110,9 @@ pub fn run(config_dir: &Path, config_source: &str) {
         match choice.trim().to_lowercase().as_str() {
             "o" if !is_ssh => {
                 let url = build_github_url(&body);
-                println!("\n  Opening browser...");
+                println!("\n  Opening browser…");
                 if open::that(&url).is_err() {
-                    eprintln!("  Failed to open browser. Copying to clipboard instead...");
+                    eprintln!("  Failed to open browser. Copying to clipboard instead…");
                     if !copy_to_clipboard(&body) {
                         print_fallback(&body);
                     }
@@ -174,12 +181,13 @@ fn collect_report(config_dir: &Path, config_source: &str) -> ReportInfo {
         terminal_size,
         shell: std::env::var("SHELL").unwrap_or_else(|_| "unknown".to_string()),
         is_root: crate::platform::is_root(),
-        tools: collect_tool_statuses(),
+        tools: collect_tool_statuses(profile_counts.2 > 0),
         config_dir: crate::config::home_relative(config_dir),
         config_source: config_source.to_string(),
         config_toml_status,
         profile_counts,
         killswitch_state: ks_state,
+        journal: latest_journal(&config_dir.join("sessions")),
     }
 }
 
@@ -208,19 +216,36 @@ fn persisted_killswitch_summary(
 // ── Install method detection ────────────────────────────────────────────────
 
 pub(crate) fn detect_install_method() -> String {
-    let exe = match std::env::current_exe() {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(_) => return "unknown".to_string(),
-    };
+    // Canonical, so a `/usr/local/bin` link to `~/.cargo/bin` names the real install.
+    match std::env::current_exe().and_then(std::fs::canonicalize) {
+        Ok(exe) => install_method(&exe).to_string(),
+        Err(_) => "unknown".to_string(),
+    }
+}
 
-    install_method_from_path(&exe).to_string()
+/// The shell installer also writes to `~/.cargo/bin`, but only Cargo lists
+/// the crate in that Cargo home's `.crates.toml`.
+fn install_method(exe: &Path) -> &'static str {
+    let method = install_method_from_path(&exe.to_string_lossy());
+    let cargo_lists_vortix = exe
+        .parent()
+        .and_then(Path::parent)
+        .and_then(|home| std::fs::read_to_string(home.join(".crates.toml")).ok())
+        .is_some_and(|installed| installed.contains("\"vortix "));
+    if method == "cargo install" && !cargo_lists_vortix {
+        "shell installer"
+    } else {
+        method
+    }
 }
 
 /// Determine install method from an executable path string.
 fn install_method_from_path(exe: &str) -> &'static str {
-    if exe.contains("/.cargo/bin/") {
+    if exe.contains("/node_modules/") {
+        "npm"
+    } else if exe.contains("/.cargo/bin/") {
         "cargo install"
-    } else if exe.contains("/opt/homebrew/") || exe.contains("/usr/local/Cellar/") {
+    } else if exe.contains("/opt/homebrew/") || exe.contains("/Cellar/") {
         "homebrew"
     } else if exe.contains("/nix/store/") {
         "nix"
@@ -241,13 +266,19 @@ fn get_os_info() -> String {
 
 // ── Tool status checks ─────────────────────────────────────────────────────
 
-fn collect_tool_statuses() -> Vec<ToolStatus> {
+fn collect_tool_statuses(mesh_profiles: bool) -> Vec<ToolStatus> {
     let mut tools = vec![
         check_tool("curl", &["--version"]),
         check_tool("wg-quick", &["--version"]),
         check_tool("wg", &["--version"]),
         check_tool("openvpn", &["--version"]),
     ];
+    if mesh_profiles {
+        for driver in crate::mesh::MeshDriver::ALL {
+            let (name, version_args) = driver.version_command();
+            tools.push(check_tool(name, version_args));
+        }
+    }
 
     let (firewall, version_args) = crate::platform::FIREWALL_TOOL;
     tools.push(check_tool(firewall, version_args));
@@ -482,26 +513,35 @@ fn format_issue_body(info: &ReportInfo, description: &str) -> String {
     let _ = writeln!(body, "Kill switch: {}", info.killswitch_state);
     let _ = writeln!(body, "```\n");
 
-    // Diagnostic Journal — surface the JSONL session path
-    // and the in-memory tail so triagers can replay locally.
-    if let Some(journal) = crate::journal::global_journal() {
-        let _ = writeln!(body, "## Diagnostic Journal\n");
-        let _ = writeln!(body, "```");
-        if let Some(path) = &journal.session_path {
-            let _ = writeln!(body, "Session file: {}", crate::config::home_relative(path));
-        } else {
-            let _ = writeln!(body, "Session file: (disk persistence disabled)");
+    let _ = writeln!(body, "## Diagnostic Journal\n");
+    let _ = writeln!(body, "```");
+    match &info.journal {
+        Some(Journal {
+            path,
+            events: Err(error),
+            ..
+        }) => {
+            let _ = writeln!(body, "Session file: {path} (unreadable: {error})");
         }
-        let tail = journal.tail();
-        let _ = writeln!(body, "Recent events: {}", tail.len());
-        for env in tail.iter().rev().take(10).rev() {
-            // Render the event as a compact one-liner for the bug report.
-            let kind = format!("{:?}", env.event);
-            let kind = kind.split('{').next().unwrap_or(&kind).trim();
-            let _ = writeln!(body, "  {kind}");
+        Some(Journal {
+            path,
+            events: Ok(events),
+            skipped,
+        }) => {
+            let _ = writeln!(body, "Session file: {path}");
+            let _ = writeln!(body, "Recent events: {}", events.len());
+            if *skipped > 0 {
+                let _ = writeln!(body, "Unreadable lines skipped: {skipped}");
+            }
+            for event in events.iter().rev().take(10).rev() {
+                let _ = writeln!(body, "  {}", event_summary(event));
+            }
         }
-        let _ = writeln!(body, "```\n");
+        None => {
+            let _ = writeln!(body, "Session file: none");
+        }
     }
+    let _ = writeln!(body, "```\n");
 
     // Additional Context
     let _ = writeln!(body, "## Additional Context\n");
@@ -511,6 +551,58 @@ fn format_issue_body(info: &ReportInfo, description: &str) -> String {
     );
 
     body
+}
+
+struct Journal {
+    path: String,
+    /// The events, or why the file could not be read.
+    events: Result<Vec<crate::journal::JournalEvent>, String>,
+    /// Lines that are not a journal event, such as one cut off by a crash.
+    skipped: usize,
+}
+
+/// The most recently written session journal in `dir`.
+pub(super) fn latest_journal_path(dir: &Path) -> Option<std::path::PathBuf> {
+    std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
+        .max_by_key(|path| path.metadata().and_then(|meta| meta.modified()).ok())
+}
+
+fn latest_journal(dir: &Path) -> Option<Journal> {
+    let path = latest_journal_path(dir)?;
+    let mut skipped = 0;
+    let events = std::fs::read_to_string(&path)
+        .map(|text| {
+            text.lines()
+                .filter_map(|line| {
+                    let envelope = serde_json::from_str::<crate::journal::EventEnvelope>(line).ok();
+                    skipped += usize::from(envelope.is_none());
+                    envelope.map(|envelope| envelope.event)
+                })
+                .collect()
+        })
+        .map_err(|error| error.to_string());
+    Some(Journal {
+        path: crate::config::home_relative(&path),
+        events,
+        skipped,
+    })
+}
+
+/// One line per journal event, without names, addresses or text.
+fn event_summary(event: &crate::journal::JournalEvent) -> String {
+    use crate::journal::JournalEvent;
+    match event {
+        JournalEvent::Notice { level, .. } => format!("{level} notice"),
+        JournalEvent::IpChanged { .. } => "public IP changed".into(),
+        JournalEvent::ConnectionHealthChanged { .. } => "connection health changed".into(),
+        JournalEvent::JournalRetentionApplied { deleted } => {
+            format!("{deleted} old journal(s) removed")
+        }
+    }
 }
 
 // ── GitHub URL construction ─────────────────────────────────────────────────
@@ -600,6 +692,16 @@ fn print_fallback(body: &str) {
 
 #[cfg(test)]
 mod tests {
+    /// The journal lines printed enum variant names such as
+    /// `JournalRetentionApplied`.
+    #[test]
+    fn journal_events_read_as_plain_words() {
+        let line = super::event_summary(&crate::journal::JournalEvent::JournalRetentionApplied {
+            deleted: 2,
+        });
+        assert_eq!(line, "2 old journal(s) removed");
+    }
+
     use super::*;
 
     /// `PersistedState::live_state` owns the "a durable request is not kernel
@@ -680,6 +782,10 @@ mod tests {
             "homebrew"
         );
         assert_eq!(
+            install_method_from_path("/home/linuxbrew/.linuxbrew/Cellar/vortix/0.1/bin/vortix"),
+            "homebrew"
+        );
+        assert_eq!(
             install_method_from_path("/nix/store/abc-vortix/bin/vortix"),
             "nix"
         );
@@ -700,9 +806,59 @@ mod tests {
             "built from source"
         );
         assert_eq!(
+            install_method_from_path(
+                "/opt/homebrew/lib/node_modules/@harry-kp/vortix/vendor/aarch64-apple-darwin/vortix"
+            ),
+            "npm"
+        );
+        assert_eq!(
             install_method_from_path("/some/random/path/vortix"),
             "binary"
         );
+    }
+
+    #[test]
+    fn a_cargo_home_binary_is_a_cargo_install_only_if_cargo_lists_it() {
+        let home = tempfile::tempdir().unwrap();
+        let bin = home.path().join(".cargo/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let exe = bin.join("vortix");
+        assert_eq!(install_method(&exe), "shell installer");
+        std::fs::write(
+            home.path().join(".cargo/.crates.toml"),
+            "[v1]\n\"vortix 0.6.0 (registry+https://github.com/rust-lang/crates.io-index)\" = [\"vortix\"]\n",
+        )
+        .unwrap();
+        assert_eq!(install_method(&exe), "cargo install");
+    }
+
+    #[test]
+    fn the_journal_summary_counts_lines_it_could_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let event = crate::journal::EventEnvelope::new(
+            crate::journal::JournalEvent::JournalRetentionApplied { deleted: 1 },
+        );
+        let good = serde_json::to_string(&event).unwrap();
+        std::fs::write(
+            dir.path().join("s.jsonl"),
+            format!("{good}\nnot json\n{{\"truncated\n"),
+        )
+        .unwrap();
+        let journal = latest_journal(dir.path()).unwrap();
+        assert_eq!((journal.events.unwrap().len(), journal.skipped), (1, 2));
+    }
+
+    #[test]
+    fn mesh_tools_are_listed_only_for_mesh_profiles() {
+        let names = |mesh| -> Vec<&str> {
+            collect_tool_statuses(mesh)
+                .iter()
+                .map(|tool| tool.name)
+                .collect()
+        };
+        let mesh = crate::mesh::MeshDriver::NetBird.version_command().0;
+        assert!(names(true).contains(&mesh));
+        assert!(!names(false).contains(&mesh));
     }
 
     #[test]
@@ -738,6 +894,7 @@ mod tests {
             config_toml_status: "found".to_string(),
             profile_counts: (2, 1, 0),
             killswitch_state: "off".to_string(),
+            journal: None,
         };
 
         let body = format_issue_body(&info, "WireGuard shows connected but no traffic");
@@ -767,6 +924,7 @@ mod tests {
             config_toml_status: "not found (using defaults)".to_string(),
             profile_counts: (0, 0, 0),
             killswitch_state: "off".to_string(),
+            journal: None,
         };
 
         let body = format_issue_body(&info, "");

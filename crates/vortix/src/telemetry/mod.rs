@@ -291,11 +291,19 @@ pub fn spawn_telemetry_worker(
 
         // Wait for the poll interval, but wake up immediately if nudged.
         // Drain any extra nudges that accumulated while we were fetching.
-        if let Ok(next) = nudge_rx.recv_timeout(config.poll_rate) {
-            epoch = epoch.max(next);
+        match nudge_rx.recv_timeout(config.poll_rate) {
+            Ok(next) => epoch = epoch.max(next),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => return,
         }
         while let Ok(next) = nudge_rx.try_recv() {
             epoch = epoch.max(next);
+        }
+        if epoch != tx.epoch {
+            // The app drops messages from the old epoch, announcements included.
+            ip_success_log.reset();
+            identity_state.egress_unavailable_announced = false;
+            identity_state.primary_unavailable_announced = false;
         }
     });
 
@@ -314,7 +322,7 @@ fn fetch_ip_and_isp(
     // never race separate pieces of egress identity into the UI.
     let _ = tx.send(TelemetryUpdate::Log(
         LogLevel::Debug,
-        "Checking the current public IP...".to_string(),
+        "Checking the current public IP…".to_string(),
     ));
 
     // Query an IP-only endpoint on every poll. Geolocation providers have
@@ -754,9 +762,6 @@ fn fetch_security_info(tx: &Tx, cfg: &std::sync::Arc<TelemetryConfig>) {
     });
 }
 
-// Network stats delta calculation is now handled directly in App::poll_network_stats()
-// using last_bytes_in / last_bytes_out fields on the App struct.
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1003,6 +1008,29 @@ mod tests {
 
     /// The poll cadence must not turn a standing outage into a per-poll
     /// event-log line. One line on the way in, one on the way out.
+    /// Once the app drops its nudge sender the worker must stop, not poll
+    /// the providers back to back for as long as the process lives.
+    #[test]
+    fn the_worker_stops_when_the_app_hangs_up() {
+        let (url, stop) = spawn_echo_server("203.0.113.9");
+        let mut cfg = probe_config(&url);
+        cfg.poll_rate = Duration::from_secs(60);
+        let (rx, nudge) = spawn_telemetry_worker(cfg);
+        drop(nudge);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut polls = 0;
+        let stopped = loop {
+            match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok((_, TelemetryUpdate::EgressIdentity(_))) => polls += 1,
+                Ok(_) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break true,
+                Err(mpsc::RecvTimeoutError::Timeout) => break false,
+            }
+        };
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(stopped && polls <= 1, "{polls} polls in 5 s after hang-up");
+    }
+
     #[test]
     fn a_standing_outage_is_announced_once_not_once_per_poll() {
         let (tx, rx) = test_channel();

@@ -4,6 +4,7 @@
 
 use std::collections::BTreeSet;
 use std::net::{IpAddr, Ipv6Addr};
+use std::path::PathBuf;
 use std::str::FromStr;
 
 use crate::openvpn::routes::{
@@ -70,6 +71,45 @@ pub struct OvpnParsedProfile {
     pub dns_search_domains: Vec<String>,
     /// The first `cipher` directive.
     pub cipher: Option<String>,
+    /// Which pushed options the profile takes.
+    pub pull: PullPolicy,
+}
+
+/// `route-nopull` and `pull-filter`: which pushed options `OpenVPN` takes.
+#[derive(Debug, Default, Clone)]
+pub struct PullPolicy {
+    /// Pushed routes and DNS are not taken.
+    pub route_nopull: bool,
+    /// `pull-filter` as (accepts, text), in profile order; the first one that
+    /// matches wins. `reject` counts as not accepting: `OpenVPN` restarts the
+    /// connection instead, so no completed session holds such an option.
+    pub filters: Vec<(bool, String)>,
+}
+
+impl PullPolicy {
+    /// Whether `OpenVPN` takes this pushed option, as `pull-filter` and
+    /// `route-nopull` decide.
+    #[must_use]
+    pub fn pulls(&self, option: &str) -> bool {
+        let filtered = self
+            .filters
+            .iter()
+            .find(|(_, text)| option.starts_with(text.as_str()))
+            .is_some_and(|(accepts, _)| !accepts);
+        let words = option_words(option);
+        let directive = words.first().map_or("", String::as_str);
+        let route_or_dns = [
+            "route",
+            "route-ipv6",
+            "redirect-gateway",
+            "redirect-gateway-ipv6",
+            "redirect-private",
+            "dhcp-option",
+            "dns",
+        ]
+        .contains(&directive);
+        !(filtered || self.route_nopull && route_or_dns)
+    }
 }
 
 impl OvpnParsedProfile {
@@ -87,20 +127,25 @@ impl OvpnParsedProfile {
 /// profiles report `false`.
 #[must_use]
 pub fn needs_credentials(path: &std::path::Path) -> bool {
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|text| parse_ovpn_conf(&text).ok())
-        .is_some_and(|parsed| parsed.interactive_auth)
+    parse_ovpn_file(path).is_ok_and(|parsed| parsed.interactive_auth)
 }
 
 /// The `static-challenge` prompt of the profile at `path`, if it has one.
 #[must_use]
 pub fn static_challenge_prompt(path: &std::path::Path) -> Option<String> {
-    let text = std::fs::read_to_string(path).ok()?;
-    parse_ovpn_conf(&text)
+    parse_ovpn_file(path)
         .ok()?
         .static_challenge
         .map(|sc| sc.prompt)
+}
+
+/// Read and parse the profile at `path`.
+///
+/// # Errors
+///
+/// The read error, or the parse error, as text.
+pub fn parse_ovpn_file(path: &std::path::Path) -> Result<OvpnParsedProfile, String> {
+    parse_ovpn_conf(&crate::profile::read_profile_body(path)?).map_err(|error| error.to_string())
 }
 
 /// Parse a `.ovpn` body into [`OvpnParsedProfile`].
@@ -120,8 +165,13 @@ pub fn parse_ovpn_conf(text: &str) -> Result<OvpnParsedProfile, ParseError> {
             continue;
         }
 
-        reject_privileged_directive(line)?;
-
+        // OpenVPN reads at most 16 words of a line, `setenv opt` included.
+        if let Some(message) = effective_option_tokens(line, 14)
+            .as_deref()
+            .and_then(forbidden_directive)
+        {
+            return Err(ParseError::Unsupported(message));
+        }
         let Some(tokens) = effective_option_tokens(line, 128) else {
             continue;
         };
@@ -139,21 +189,24 @@ pub fn parse_ovpn_conf(text: &str) -> Result<OvpnParsedProfile, ParseError> {
                 "OpenVPN TAP (`dev tap`) is not supported: Vortix routes on a layer-3 tunnel device. Use `dev tun`.".into(),
             ));
         }
-
         match directive.as_str() {
             "auth-user-pass" => {
                 profile.interactive_auth = tokens.next().is_none();
             }
             "remote" => {
-                if let Some(spec) = parse_remote(&mut tokens) {
-                    profile.remotes.push(spec);
-                } else {
-                    warn!(line = %line, "ovpn: malformed remote directive — skipping");
-                }
+                let Some(spec) = parse_remote(&mut tokens) else {
+                    return Err(ParseError::MalformedField {
+                        field: "remote",
+                        detail: format!("`{line}` needs a host and a port from 1 to 65535"),
+                    });
+                };
+                profile.remotes.push(spec);
             }
             "remote-random" => {
                 profile.remote_random = true;
             }
+            "route-nopull" => profile.pull.route_nopull = true,
+            "pull-filter" => profile.pull.filters.push(parse_pull_filter(arguments)?),
             "cipher" if profile.cipher.is_none() => {
                 profile.cipher = tokens.next().map(str::to_string);
             }
@@ -165,19 +218,10 @@ pub fn parse_ovpn_conf(text: &str) -> Result<OvpnParsedProfile, ParseError> {
             | "route-metric"
             | "route"
             | "route-ipv6" => apply_route_directive(&mut profile, &directive, &mut tokens, line),
-            "dhcp-option" => match tokens.next() {
-                Some(kind) if kind.eq_ignore_ascii_case("DNS") => {
-                    if let Some(server) = tokens.next().and_then(|value| value.parse().ok()) {
-                        profile.dns_servers.push(server);
-                    }
-                }
-                Some(kind)
-                    if kind.eq_ignore_ascii_case("DOMAIN")
-                        || kind.eq_ignore_ascii_case("DOMAIN-SEARCH") =>
-                {
-                    profile
-                        .dns_search_domains
-                        .extend(tokens.map(str::to_string));
+            "dhcp-option" | "dns" => match dns_setting(&directive, tokens) {
+                Ok(Some(DnsSetting::Servers(servers))) => profile.dns_servers.extend(servers),
+                Ok(Some(DnsSetting::Domains(domains))) => {
+                    profile.dns_search_domains.extend(domains);
                 }
                 _ => {}
             },
@@ -193,6 +237,68 @@ pub fn parse_ovpn_conf(text: &str) -> Result<OvpnParsedProfile, ParseError> {
     }
 
     Ok(profile)
+}
+
+/// Resolvers or search domains one option sets.
+pub(super) enum DnsSetting {
+    Servers(Vec<IpAddr>),
+    Domains(Vec<String>),
+}
+
+/// The DNS an option sets: `dhcp-option DNS|DNS6|DOMAIN|DOMAIN-SEARCH`, or
+/// `OpenVPN` 2.6's `dns server N address` and `dns search-domains`. `Ok(None)`
+/// for any other option, a dashed one included; `Err` for one of these that is
+/// malformed.
+pub(super) fn dns_setting<'a>(
+    directive: &str,
+    mut tokens: impl Iterator<Item = &'a str>,
+) -> Result<Option<DnsSetting>, ()> {
+    let domains = |tokens: &mut dyn Iterator<Item = &'a str>| {
+        let domains = tokens.map(str::to_string).collect::<Vec<_>>();
+        if domains.is_empty() {
+            Err(())
+        } else {
+            Ok(Some(DnsSetting::Domains(domains)))
+        }
+    };
+    match (directive, tokens.next()) {
+        ("dhcp-option", Some("DNS" | "DNS6")) => {
+            let server = tokens
+                .next()
+                .and_then(|value| value.parse().ok())
+                .ok_or(())?;
+            Ok(Some(DnsSetting::Servers(vec![server])))
+        }
+        ("dhcp-option", Some("DOMAIN" | "DOMAIN-SEARCH")) | ("dns", Some("search-domains")) => {
+            domains(&mut tokens)
+        }
+        ("dns", Some("server")) if tokens.next().is_some() && tokens.next() == Some("address") => {
+            let servers = tokens
+                .map(|address| {
+                    address.parse().ok().or_else(|| {
+                        address
+                            .parse::<std::net::SocketAddr>()
+                            .ok()
+                            .map(|socket| socket.ip())
+                    })
+                })
+                .collect::<Option<Vec<IpAddr>>>()
+                .filter(|servers| !servers.is_empty())
+                .ok_or(())?;
+            Ok(Some(DnsSetting::Servers(servers)))
+        }
+        _ => Ok(None),
+    }
+}
+
+fn parse_pull_filter(arguments: &[String]) -> Result<(bool, String), ParseError> {
+    match arguments {
+        [action, text] if action == "accept" => Ok((true, text.clone())),
+        [action, text] if action == "ignore" || action == "reject" => Ok((false, text.clone())),
+        _ => Err(ParseError::Unsupported(
+            "OpenVPN `pull-filter` must be `pull-filter accept|ignore|reject \"text\"`: quote text that has spaces".into(),
+        )),
+    }
 }
 
 fn apply_route_directive<'a, I>(
@@ -312,44 +418,111 @@ where
     Some(metric)
 }
 
-fn is_forbidden_privileged_directive(directive: &str) -> bool {
-    const FORBIDDEN: &[&str] = &[
-        "daemon",
-        "config",
-        "include",
-        "plugin",
-        "up",
-        "down",
-        "route-up",
-        "route-pre-down",
-        "ipchange",
-        "client-connect",
-        "client-connect-deferred",
-        "client-disconnect",
-        "learn-address",
-        "tls-verify",
-        "tls-crypt-v2-verify",
-        "auth-user-pass-verify",
-        "iproute",
-        "engine",
-        "providers",
-        "pkcs11-providers",
-    ];
-    FORBIDDEN
-        .iter()
-        .any(|forbidden| directive.eq_ignore_ascii_case(forbidden))
+/// Why root `OpenVPN` must not act on a directive.
+enum Forbidden {
+    RunsCode,
+    WritesFile,
+    Controls,
 }
 
-/// Return the privileged directive that `OpenVPN` would effectively parse.
-///
-/// `OpenVPN` dequotes option tokens before dispatch and treats `setenv opt X`
-/// as though `X` were the directive. Inspecting only the first whitespace
-/// token therefore leaves privileged aliases such as `"up"` and
-/// `setenv opt plugin` unchecked.
-pub(super) fn forbidden_effective_directive(line: &str) -> Option<String> {
-    let tokens = effective_option_tokens(line, 3)?;
-    let directive = tokens.first()?.trim_start_matches('-');
-    is_forbidden_privileged_directive(directive).then(|| directive.to_ascii_lowercase())
+/// Every directive Vortix refuses, by why.
+const FORBIDDEN: &[(Forbidden, &[&str])] = &[
+    (
+        Forbidden::RunsCode,
+        &[
+            "daemon",
+            "config",
+            "include",
+            "plugin",
+            "up",
+            "down",
+            "route-up",
+            "route-pre-down",
+            "ipchange",
+            "client-connect",
+            "client-connect-deferred",
+            "client-disconnect",
+            "client-crresponse",
+            "dns-updown",
+            "learn-address",
+            "tls-verify",
+            "tls-crypt-v2-verify",
+            "auth-user-pass-verify",
+            "iproute",
+            "engine",
+            "providers",
+            "pkcs11-providers",
+        ],
+    ),
+    (
+        Forbidden::WritesFile,
+        &[
+            "status",
+            "log",
+            "log-append",
+            "writepid",
+            "replay-persist",
+            "ifconfig-pool-persist",
+            "genkey",
+            "tls-export-cert",
+        ],
+    ),
+    (Forbidden::Controls, &["management"]),
+];
+
+/// Why a profile line is refused, from the words `OpenVPN` would dispatch.
+fn forbidden_directive(tokens: &[String]) -> Option<String> {
+    let (first, arguments) = tokens.split_first()?;
+    let directive = first.trim_start_matches('-').to_ascii_lowercase();
+    let (why, _) = FORBIDDEN
+        .iter()
+        .find(|(_, names)| names.contains(&directive.as_str()))?;
+    let line = format!("{directive} {}", arguments.join(" "));
+    let line = line.trim_end();
+    Some(match why {
+        Forbidden::RunsCode => format!(
+            "OpenVPN `{directive}` privileged directive is not allowed: Vortix never runs profile commands as root or loads profile-selected crypto providers; migrate lifecycle automation to a global hook using an absolute executable plus argv"
+        ),
+        Forbidden::WritesFile => format!(
+            "This profile tells OpenVPN to write a file: `{line}`. Vortix runs OpenVPN as root, so that line could overwrite any file on this computer. Vortix keeps OpenVPN's log itself: delete that line from the file, then import it again."
+        ),
+        Forbidden::Controls => format!(
+            "This profile opens an OpenVPN control interface: `{line}`. Vortix runs OpenVPN as root and controls it itself, so that line could remove any file on this computer or let another program steer the tunnel: delete that line from the file, then import it again."
+        ),
+    })
+}
+
+/// The files `OpenVPN` reads a username and password from and sends on, with
+/// the directive naming each. `OpenVPN` reads them after every `cd` line has
+/// run, so each is joined onto the final directory.
+pub(crate) fn credential_files(text: &str) -> Vec<(String, PathBuf)> {
+    let mut dir = PathBuf::new();
+    let mut files = Vec::new();
+    for line in text.lines() {
+        let Some(tokens) = effective_option_tokens(line, 16) else {
+            continue;
+        };
+        let Some((first, arguments)) = tokens.split_first() else {
+            continue;
+        };
+        let directive = first.trim_start_matches('-').to_ascii_lowercase();
+        let file = match directive.as_str() {
+            "cd" => {
+                dir = dir.join(arguments.first().map_or("", String::as_str));
+                continue;
+            }
+            "auth-user-pass" => arguments.first(),
+            "http-proxy" | "socks-proxy" => arguments.get(2),
+            _ => None,
+        };
+        if let Some(file) = file.filter(|f| !matches!(f.as_str(), "stdin" | "auto" | "auto-nct")) {
+            files.push((directive, PathBuf::from(file)));
+        }
+    }
+    files
+        .into_iter()
+        .map(|(directive, file)| (directive, dir.join(file)))
+        .collect()
 }
 
 /// Return the option tokens `OpenVPN` dispatches after dequoting aliases.
@@ -367,55 +540,67 @@ fn effective_option_tokens(line: &str, limit: usize) -> Option<Vec<String>> {
     Some(tokens)
 }
 
-/// Tokenize the security-relevant prefix using `OpenVPN`'s config-file quoting
-/// rules. `None` means `OpenVPN` would reject the malformed line itself.
-fn openvpn_option_tokens(line: &str, limit: usize) -> Option<Vec<String>> {
-    let mut chars = line.chars().peekable();
-    let mut tokens = Vec::with_capacity(limit.min(8));
-
-    while tokens.len() < limit {
-        while chars.next_if(|ch| ch.is_whitespace()).is_some() {}
-        if chars.peek().is_none_or(|ch| matches!(ch, '#' | ';')) {
-            break;
-        }
-
-        let quote = chars.next_if(|ch| matches!(ch, '\'' | '"'));
-        let mut token = String::new();
-        let mut closed = quote.is_none();
-        while let Some(ch) = chars.next() {
-            if quote == Some('\'') {
-                if ch == '\'' {
-                    closed = true;
-                    break;
-                }
-                token.push(ch);
-            } else if ch == '"' && quote == Some('"') {
-                closed = true;
-                break;
-            } else if ch == '\\' {
-                token.push(chars.next()?);
-            } else if quote.is_none() && ch.is_whitespace() {
-                break;
-            } else {
-                token.push(ch);
-            }
-        }
-        if !closed {
-            return None;
-        }
-        tokens.push(token);
-    }
-
-    Some(tokens)
+/// The words of one pushed option, split as `OpenVPN` splits it; none for one
+/// it cannot parse.
+pub(crate) fn option_words(option: &str) -> Vec<String> {
+    openvpn_option_tokens(option, 128).unwrap_or_default()
 }
 
-fn reject_privileged_directive(line: &str) -> Result<(), ParseError> {
-    if let Some(directive) = forbidden_effective_directive(line) {
-        return Err(ParseError::Unsupported(format!(
-            "OpenVPN `{directive}` privileged directive is not allowed: Vortix never runs profile commands as root or loads profile-selected crypto providers; migrate lifecycle automation to a global hook using an absolute executable plus argv"
-        )));
+/// `OpenVPN`'s word separator: C `isspace`, never other Unicode spaces.
+pub(crate) fn openvpn_space(ch: char) -> bool {
+    matches!(ch, ' ' | '\t' | '\n' | '\x0B' | '\x0C' | '\r')
+}
+
+/// A port of `OpenVPN`'s `parse_line`, fed the line as `fgets` gives it, with a
+/// leading byte-order mark skipped. `None` for a line `OpenVPN` rejects itself.
+fn openvpn_option_tokens(line: &str, limit: usize) -> Option<Vec<String>> {
+    #[derive(PartialEq)]
+    enum State {
+        Initial,
+        Unquoted,
+        Quoted,
+        SingleQuoted,
     }
-    Ok(())
+    let line = line.strip_prefix('\u{feff}').unwrap_or(line);
+    let mut tokens = Vec::with_capacity(limit.min(8));
+    let mut token = String::new();
+    let mut state = State::Initial;
+    let mut backslash = false;
+    for ch in line.chars().chain(['\n', '\0']) {
+        if !backslash && ch == '\\' && state != State::SingleQuoted {
+            backslash = true;
+            continue;
+        }
+        let mut out = None;
+        let mut done = false;
+        match state {
+            State::Initial if openvpn_space(ch) || ch == '\0' => {}
+            State::Initial if matches!(ch, '#' | ';') => break,
+            State::Initial if !backslash && ch == '"' => state = State::Quoted,
+            State::Initial if !backslash && ch == '\'' => state = State::SingleQuoted,
+            State::Initial => {
+                out = Some(ch);
+                state = State::Unquoted;
+            }
+            State::Unquoted if !backslash && (openvpn_space(ch) || ch == '\0') => done = true,
+            State::Quoted if !backslash && ch == '"' => done = true,
+            State::SingleQuoted if ch == '\'' => done = true,
+            _ => out = Some(ch),
+        }
+        if done {
+            tokens.push(std::mem::take(&mut token));
+            state = State::Initial;
+        }
+        if backslash && out.is_some_and(|ch| !matches!(ch, '\\' | '"') && !openvpn_space(ch)) {
+            return None;
+        }
+        backslash = false;
+        token.extend(out.filter(|ch| *ch != '\0'));
+        if tokens.len() >= limit {
+            break;
+        }
+    }
+    (state == State::Initial).then_some(tokens)
 }
 
 fn parse_static_challenge_tokens<'a, I>(tokens: &mut I) -> Option<StaticChallenge>
@@ -436,7 +621,7 @@ where
 {
     let host = tokens.next()?.to_string();
     let port = match tokens.next() {
-        Some(p) => p.parse::<u16>().ok()?,
+        Some(p) => p.parse::<std::num::NonZeroU16>().ok()?.get(),
         None => 1194,
     };
     let proto = tokens.next().map(str::to_string);
@@ -493,7 +678,7 @@ where
     I: Iterator<Item = &'a str>,
 {
     let flags = tokens
-        .map(|token| match token.to_ascii_lowercase().as_str() {
+        .map(|token| match token {
             "local" => Some(OpenVpnRedirectFlag::Local),
             "autolocal" => Some(OpenVpnRedirectFlag::AutoLocal),
             "def1" => Some(OpenVpnRedirectFlag::Def1),
@@ -530,6 +715,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn credential_files_follow_the_final_cd() {
+        let text = "auth-user-pass creds\ncd /etc\nhttp-proxy p 8080 shadow basic\nsocks-proxy s 1080 stdin\nauth-user-pass\n";
+        assert_eq!(
+            credential_files(text),
+            vec![
+                ("auth-user-pass".to_string(), PathBuf::from("/etc/creds")),
+                ("http-proxy".to_string(), PathBuf::from("/etc/shadow")),
+            ]
+        );
+    }
+
+    #[test]
     fn needs_credentials_reads_the_file_and_fails_closed_to_false() {
         let dir = tempfile::tempdir().unwrap();
         let bare = dir.path().join("bare.ovpn");
@@ -552,7 +749,13 @@ mod tests {
 
     #[test]
     fn executable_directives_fail_unprivileged_parsing_with_migration_guidance() {
-        for directive in ["up ./up.sh", "--route-up ./route.sh", "plugin evil.so"] {
+        for directive in [
+            "up ./up.sh",
+            "--route-up ./route.sh",
+            "plugin evil.so",
+            "dns-updown /tmp/dns.sh",
+            "client-crresponse ./cr.sh",
+        ] {
             let error = parse_ovpn_conf(&format!("client\n{directive}\n"))
                 .unwrap_err()
                 .to_string();
@@ -586,6 +789,9 @@ mod tests {
             "SeTeNv OpT providers legacy default",
             "setenv opt --config nested.ovpn",
             "\"up\" ./up.sh",
+            "\\ up ./up.sh",
+            "\u{feff}up ./up.sh",
+            "up ./up.sh \\",
         ] {
             let error = parse_ovpn_conf(&format!("client\n{directive}\n"))
                 .expect_err("effective privileged aliases must be rejected")
@@ -617,6 +823,17 @@ mod tests {
         assert_eq!(
             p.dns_search_domains,
             vec!["corp.example", "dev.example", "lab.example"]
+        );
+    }
+
+    /// A server with IPv6 pushes its resolver as `DNS6`; ignoring it left an
+    /// IPv6-only DNS push with no resolver at all.
+    #[test]
+    fn an_ipv6_resolver_pushed_as_dns6_is_a_resolver() {
+        let p = parse_ovpn_conf("dhcp-option DNS6 2001:db8::53\n").unwrap();
+        assert_eq!(
+            p.dns_servers,
+            vec!["2001:db8::53".parse::<std::net::IpAddr>().unwrap()]
         );
     }
 
@@ -714,6 +931,14 @@ mod tests {
         assert_eq!(p.remotes.len(), 1);
         assert_eq!(p.remotes[0].port, 1194);
         assert!(p.remotes[0].proto.is_none());
+    }
+
+    #[test]
+    fn a_remote_with_a_bad_port_is_named() {
+        let error = parse_ovpn_conf("client\nremote 192.0.2.1 70000\n")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("remote 192.0.2.1 70000"), "{error}");
     }
 
     #[test]
@@ -915,9 +1140,71 @@ mod tests {
     }
 
     #[test]
+    fn a_remote_port_outside_1_to_65535_is_refused() {
+        for port in ["0", "65536", "https"] {
+            let text = format!("client\ndev tun\nremote vpn.example.com {port}\n");
+            assert!(
+                matches!(
+                    parse_ovpn_conf(&text),
+                    Err(ParseError::MalformedField {
+                        field: "remote",
+                        ..
+                    })
+                ),
+                "{port}"
+            );
+        }
+        assert!(parse_ovpn_conf("client\ndev tun\nremote vpn.example.com\n").is_ok());
+    }
+
+    #[test]
     fn the_first_cipher_directive_is_reported() {
         let parsed = parse_ovpn_conf("client\ncipher AES-128-CBC\ncipher BF-CBC\n").unwrap();
         assert_eq!(parsed.cipher.as_deref(), Some("AES-128-CBC"));
+    }
+
+    /// A profile line that makes root `OpenVPN` write a file is refused, and the
+    /// message names the line so the user can fix the file themselves.
+    #[test]
+    fn a_profile_that_writes_files_is_refused_with_the_line() {
+        for line in [
+            "status /etc/passwd",
+            "log-append /var/log/x",
+            "writepid run.pid",
+            "setenv opt status /etc/shadow",
+            "genkey secret /etc/sudoers.d/x",
+            "tls-export-cert /etc",
+            // OpenVPN stops at 16 words, so it never sees the unclosed quote.
+            "status /etc/x 1 2 3 4 5 6 7 8 9 10 11 12 13 14 \"open",
+        ] {
+            let text = format!("client\ndev tun\nremote 192.0.2.1 1194\n{line}\n");
+            let Err(ParseError::Unsupported(message)) = parse_ovpn_conf(&text) else {
+                panic!("{line} was accepted");
+            };
+            assert!(message.contains("could overwrite any file"), "{message}");
+            assert!(message.contains("delete that line"), "{message}");
+        }
+        let Err(ParseError::Unsupported(message)) =
+            parse_ovpn_conf("client\ndev tun\nremote 192.0.2.1 1194\nstatus /etc/passwd\n")
+        else {
+            unreachable!()
+        };
+        assert!(message.contains("`status /etc/passwd`"), "{message}");
+        assert!(
+            parse_ovpn_conf("client\ndev tun\nremote 192.0.2.1 1194\nstatus-version 2\n").is_ok()
+        );
+    }
+
+    /// `OpenVPN` removes whatever is at a management socket's path, as root.
+    #[test]
+    fn a_profile_with_a_management_interface_is_refused() {
+        for line in ["management /etc/sudoers unix", "management 0.0.0.0 7505"] {
+            let text = format!("client\ndev tun\nremote 192.0.2.1 1194\n{line}\n");
+            let Err(ParseError::Unsupported(message)) = parse_ovpn_conf(&text) else {
+                panic!("{line} was accepted");
+            };
+            assert!(message.contains("delete that line"), "{message}");
+        }
     }
 
     /// Vortix routes on the tunnel device, which is wrong for a layer-2 TAP
@@ -933,5 +1220,20 @@ mod tests {
             assert!(error.contains("TAP"), "{body}: {error}");
         }
         assert!(parse_ovpn_conf("client\ndev tun\n").is_ok());
+    }
+
+    #[test]
+    fn a_pull_filter_openvpn_would_refuse_is_refused() {
+        for line in [
+            "pull-filter ignore\n",
+            "pull-filter drop \"route\"\n",
+            "pull-filter ignore route 10.0.0.0\n",
+        ] {
+            let error = parse_ovpn_conf(&format!("client\n{line}")).unwrap_err();
+            assert!(error.to_string().contains("pull-filter"), "{line}");
+        }
+        let parsed = parse_ovpn_conf("client\npull-filter ignore \"dhcp-option DNS\"\n").unwrap();
+        assert!(!parsed.pull.pulls("dhcp-option DNS 10.8.0.1"));
+        assert!(parsed.pull.pulls("dhcp-option DOMAIN corp.example"));
     }
 }

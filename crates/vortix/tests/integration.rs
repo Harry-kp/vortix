@@ -98,6 +98,7 @@ fn set_connected(app: &mut App, name: &str) {
         since: std::time::SystemTime::now(),
         routes: Vec::new(),
         dns: Vec::new(),
+        fwmark: false,
         details: vortix::tunnel::DetailedConnectionInfo {
             interface: "wg0".into(),
             ..Default::default()

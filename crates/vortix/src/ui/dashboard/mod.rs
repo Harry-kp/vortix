@@ -38,9 +38,7 @@ pub fn render(frame: &mut Frame, app: &mut App) {
         return;
     }
 
-    // 1. Technical Header (1 row)
-    // 2. Main Content (Flexible)
-    // 3. Command Footer (1 row)
+    // Header, content, footer.
     let chunks = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(0),
@@ -51,8 +49,7 @@ pub fn render(frame: &mut Frame, app: &mut App) {
     header::render(frame, app, chunks[0]);
     super::footer::render_dashboard(frame, app, chunks[2]);
 
-    // Main Content: Left Sidebar (Profiles + Details) | Right Workspace
-    // Expanded sidebar from 25% to 32% for better Connection Details display
+    // Sidebar (profiles over details) | workspace.
     let main_layout = Layout::horizontal([Constraint::Percentage(32), Constraint::Percentage(68)])
         .split(chunks[1]);
 
@@ -116,36 +113,33 @@ pub fn render(frame: &mut Frame, app: &mut App) {
     app.panel_areas
         .insert(crate::app::FocusedPanel::Logs, dash_chunks[1]);
 
+    render_zoomed(frame, app);
     render_overlays(frame, app);
+}
 
-    // Auto-promote notification surfaces as a top-right toast (set in
-    // `detect_primary_change_for_banner`). No central banner widget,
-    // no [u] revert hotkey — the user decides what action to take.
+/// The zoomed panel, drawn over the dashboard.
+fn render_zoomed(frame: &mut Frame, app: &mut App) {
+    let Some(panel) = app.zoomed_panel.clone() else {
+        return;
+    };
+    let zoom_area = centered_rect(90, 90, frame.area());
+    crate::ui::helpers::clear_area(frame, zoom_area);
+    // Clicks reach only the zoomed panel.
+    app.panel_areas.clear();
+    app.panel_areas.insert(panel.clone(), zoom_area);
 
-    // Render Zoomed Panel Overlay (if active)
-    if let Some(panel) = &app.zoomed_panel {
-        let zoom_area = centered_rect(90, 90, frame.area());
-        crate::ui::helpers::clear_area(frame, zoom_area);
-
-        match panel {
-            FocusedPanel::Sidebar => sidebar::render(frame, app, zoom_area),
-            FocusedPanel::ConnectionDetails => {
-                render_animated_panel(frame, app, panel, zoom_area, |f, a, r| {
-                    connection_details::render(f, a, r);
-                });
-            }
-            FocusedPanel::Chart => {
-                render_animated_panel(frame, app, panel, zoom_area, |f, a, r| {
-                    chart::render(f, a, r);
-                });
-            }
-            FocusedPanel::Security => {
-                render_animated_panel(frame, app, panel, zoom_area, |f, a, r| {
-                    security::render(f, a, r);
-                });
-            }
-            FocusedPanel::Logs => logs::render(frame, app, zoom_area),
+    match panel {
+        FocusedPanel::Sidebar => sidebar::render(frame, app, zoom_area),
+        FocusedPanel::ConnectionDetails => {
+            render_animated_panel(frame, app, &panel, zoom_area, connection_details::render);
         }
+        FocusedPanel::Chart => {
+            render_animated_panel(frame, app, &panel, zoom_area, chart::render);
+        }
+        FocusedPanel::Security => {
+            render_animated_panel(frame, app, &panel, zoom_area, security::render);
+        }
+        FocusedPanel::Logs => logs::render(frame, app, zoom_area),
     }
 }
 
@@ -230,7 +224,7 @@ fn render_overlays(frame: &mut Frame, app: &mut App) {
             new_name, cursor, ..
         } => super::overlays::rename::render(frame, new_name, *cursor),
         InputMode::Help { scroll, tab } => super::overlays::help::render(frame, *scroll, *tab),
-        InputMode::Search { query, cursor } => {
+        InputMode::Search { query, cursor, .. } => {
             super::overlays::search::render(frame, app, query, *cursor, app.runtime.profiles.len());
         }
         InputMode::ConfirmSwitch {
@@ -261,9 +255,9 @@ fn render_overlays(frame: &mut Frame, app: &mut App) {
 
     if app.show_action_menu || app.show_bulk_menu {
         let (actions, title) = if app.show_bulk_menu {
-            (message::get_bulk_actions(), " Bulk Actions ")
+            (message::get_bulk_actions(), "Bulk Actions")
         } else {
-            (message::get_single_actions(&app.focused_panel), " Actions ")
+            (message::get_single_actions(&app.focused_panel), "Actions")
         };
 
         super::overlays::action_menu::render(frame, &actions, &mut app.action_menu_state, title);
@@ -276,8 +270,8 @@ fn render_delete_confirm(frame: &mut Frame, name: &str, confirm_selected: bool) 
 
     let dialog_w: u16 = 50;
     let prefix = "Are you sure you want to delete ";
-    let name_budget = usize::from(dialog_w)
-        .saturating_sub(4 + prefix.len() + 1)
+    let name_budget = confirm_dialog::text_width(frame.area().width, dialog_w)
+        .saturating_sub(prefix.len() + 1)
         .max(3);
     let truncated = crate::ui::helpers::truncate_to_width(name, name_budget);
 
@@ -391,11 +385,7 @@ fn render_switch_confirm(
 ) {
     use super::overlays::confirm_dialog::{self, ConfirmDialogConfig};
 
-    let inner_width = usize::from(
-        64_u16
-            .min(frame.area().width.saturating_sub(4))
-            .saturating_sub(2),
-    );
+    let inner_width = confirm_dialog::text_width(frame.area().width, 64);
     let current = app.profile_display_name(current_id);
     let fit = |text: &str, prefix: &str| {
         crate::ui::helpers::truncate_to_width(text, inner_width.saturating_sub(prefix.width()))
@@ -475,7 +465,11 @@ fn render_switch_confirm(
 
 /// A panel drawn into a `width`×`height` test terminal, one text line per row.
 #[cfg(test)]
-fn render_to_string(width: u16, height: u16, draw: impl FnOnce(&mut Frame, Rect)) -> String {
+pub(super) fn render_to_string(
+    width: u16,
+    height: u16,
+    draw: impl FnOnce(&mut Frame, Rect),
+) -> String {
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height))
         .expect("terminal");
     terminal
@@ -607,7 +601,7 @@ mod overlay_tests {
         for shown in [
             "Waiting for you",
             "https://spider.example.com/oauth2",
-            "...",
+            "…",
             "enter the code AB12",
             "[C] Copy link",
             "[Esc] Hide",
@@ -646,6 +640,173 @@ mod overlay_tests {
             .toast
             .as_ref()
             .is_some_and(|toast| toast.message.contains("sign-in link")));
+    }
+
+    /// Every action label shows whole, also when no key is three characters.
+    #[test]
+    fn the_action_menus_show_every_label_whole() {
+        let mut app = App::new_test();
+        app.handle_message(crate::message::Message::OpenBulkMenu);
+        let screen = render(&mut app);
+        assert!(
+            screen.contains("Disconnect All │"),
+            "off the border: {screen}"
+        );
+        assert!(
+            screen.contains("┌ Bulk Actions ─"),
+            "padded like every title: {screen}"
+        );
+        for panel in [
+            FocusedPanel::Logs,
+            FocusedPanel::ConnectionDetails,
+            FocusedPanel::Sidebar,
+        ] {
+            app.show_bulk_menu = false;
+            app.focused_panel = panel.clone();
+            app.handle_message(crate::message::Message::OpenActionMenu);
+            let screen = render(&mut app);
+            for item in crate::message::get_single_actions(&panel) {
+                assert!(screen.contains(item.label), "{}: {screen}", item.label);
+            }
+        }
+    }
+
+    /// A long profile name in the sign-in form is shortened inside its border
+    /// and still says which protocol is asking.
+    #[test]
+    fn a_long_name_in_the_sign_in_form_stays_inside_it() {
+        let mut app = App::new_test();
+        app.input_mode = InputMode::AuthPrompt {
+            profile_id: crate::profile::ProfileId::new("p"),
+            profile_name: "us-east-corporate-gateway-with-a-very-long-profile-name".into(),
+            username: crate::app::state::SecretText::default(),
+            username_cursor: 0,
+            password: crate::app::state::SecretText::default(),
+            password_cursor: 0,
+            otp: crate::app::state::SecretText::default(),
+            otp_cursor: 0,
+            focused_field: crate::app::AuthField::Username,
+            save_credentials: true,
+            connect_after: true,
+            static_challenge_prompt: None,
+            reveal_secrets: false,
+        };
+        let screen = render(&mut app);
+        assert!(screen.contains("us-east-corporate"), "{screen}");
+        assert!(screen.contains("·  OpenVPN"), "{screen}");
+    }
+
+    /// No dialog's text touches its side borders, at 80 columns or 60.
+    #[test]
+    fn dialog_text_keeps_off_the_borders() {
+        let long = "a-profile-name-far-too-long-for-any-dialog-to-show-whole";
+        let modes = [
+            InputMode::ConfirmDelete {
+                profile_id: crate::profile::ProfileId::new("p"),
+                name: long.into(),
+                confirm_selected: true,
+            },
+            switch(long, long, vec!["10.250.0.0/24".parse().unwrap()]),
+            InputMode::Action {
+                profile_id: crate::profile::ProfileId::new("work"),
+                text: format!("Sign in to '{long}' (within 5 min).\n\nhttps://example.com/{long}"),
+            },
+            InputMode::ConfirmDisconnectAll {
+                count: 3,
+                confirm_selected: true,
+            },
+        ];
+        for mode in modes {
+            for width in [80, 60] {
+                let mut app = App::new_test();
+                app.input_mode = mode.clone();
+                let screen =
+                    render_to_string(width, 24, |frame, _| render_overlays(frame, &mut app));
+                for row in screen.lines().filter(|row| row.matches('│').count() == 2) {
+                    let inside = row.trim().trim_matches('│');
+                    assert!(
+                        inside.starts_with(' ') && inside.ends_with(' '),
+                        "{width}: {row}\n{screen}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The sign-in form drops its last key hints whole in a narrow terminal,
+    /// never cutting one, and keeps Enter and Esc.
+    #[test]
+    fn the_sign_in_hints_drop_whole_when_narrow() {
+        let mut app = App::new_test();
+        app.input_mode = InputMode::AuthPrompt {
+            profile_id: crate::profile::ProfileId::new("p"),
+            profile_name: "work".into(),
+            username: crate::app::state::SecretText::default(),
+            username_cursor: 0,
+            password: crate::app::state::SecretText::default(),
+            password_cursor: 0,
+            otp: crate::app::state::SecretText::default(),
+            otp_cursor: 0,
+            focused_field: crate::app::AuthField::Username,
+            save_credentials: true,
+            connect_after: true,
+            static_challenge_prompt: None,
+            reveal_secrets: false,
+        };
+        for width in 40..=80 {
+            let screen = render_to_string(width, 24, |frame, _| render_overlays(frame, &mut app));
+            for hint in crate::constants::TITLE_AUTH_FOOTER.trim().split("  ") {
+                let key = hint.split(']').next().unwrap();
+                assert_eq!(
+                    screen.contains(key),
+                    screen.contains(hint),
+                    "{width}: {screen}"
+                );
+            }
+            assert!(screen.contains("[Esc] Cancel"), "{width}: {screen}");
+        }
+    }
+
+    /// Scrolling the upgrade notes stops at their last line, so the popup
+    /// never scrolls into blank space and `k` answers at once.
+    #[test]
+    fn the_upgrade_notes_stop_scrolling_at_their_end() {
+        let mut app = App::new_test();
+        app.terminal_size = (80, 24);
+        app.input_mode = InputMode::WhatsNew {
+            from: "0.4.3".into(),
+            scroll: 0,
+        };
+        for _ in 0..200 {
+            app.handle_key(crossterm::event::KeyEvent::from(
+                crossterm::event::KeyCode::Char('j'),
+            ));
+        }
+        let screen = render_to_string(80, 24, |frame, _| render_overlays(frame, &mut app));
+        assert!(screen.contains("Full changelog"), "{screen}");
+        let InputMode::WhatsNew { scroll, .. } = app.input_mode else {
+            panic!("closed");
+        };
+        assert!(scroll < 200, "{scroll}");
+    }
+
+    /// Every dialog writes its keys as `[Key] Action`.
+    #[test]
+    fn dialog_key_hints_share_one_style() {
+        let mut app = App::new_test();
+        app.input_mode = InputMode::Rename {
+            profile_id: crate::profile::ProfileId::new("p"),
+            new_name: "work".into(),
+            cursor: 4,
+        };
+        let screen = render(&mut app);
+        assert!(screen.contains("[Enter] Rename  [Esc] Cancel"), "{screen}");
+        app.input_mode = InputMode::Normal;
+        app.show_toast("Saved".into(), crate::app::state::ToastType::Info);
+        let screen = crate::ui::dashboard::render_to_string(80, 24, |frame, _| {
+            crate::ui::overlays::toast::render(frame, &app);
+        });
+        assert!(screen.contains("[Esc] Dismiss"), "{screen}");
     }
 
     fn switch(current: &str, to: &str, shared: Vec<crate::cidr::Cidr>) -> InputMode {
@@ -707,7 +868,7 @@ mod overlay_tests {
             .collect(),
         );
         let output = render(&mut app);
-        assert!(output.contains("..."), "{output}");
+        assert!(output.contains("…"), "{output}");
         assert!(output.contains("+3 more"), "{output}");
         assert!(output.contains("[Y] Switch"), "{output}");
         assert!(output.contains("[N] Cancel"), "{output}");

@@ -1,9 +1,8 @@
 //! Read each profile into the [`Spec`] the engine plans with.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Read as _;
 use std::net::{IpAddr, ToSocketAddrs as _};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -16,7 +15,6 @@ use crate::profile::{Profile, ProfileId, ProtocolKind, ResolvedEndpoint};
 
 use super::state::Spec;
 
-const MAX_PROFILE_BYTES: u64 = 4 * 1024 * 1024;
 const CACHE_FILE: &str = "endpoints.json";
 /// How long one hostname lookup may take before the cached address is used. A resolver behind a
 /// dead tunnel or a blocking kill switch otherwise holds every load for its full timeout.
@@ -120,8 +118,7 @@ pub fn load(config_dir: &Path, profiles: Vec<VpnProfile>) -> BTreeMap<ProfileId,
         .into_iter()
         .map(|profile| {
             let mut endpoints = Vec::new();
-            let spec = read(&profile.config_path)
-                .and_then(|body| parse(&profile, &body, &mut cache, &mut endpoints));
+            let spec = parse(&profile, &mut cache, &mut endpoints);
             (
                 profile.id.clone(),
                 Entry {
@@ -136,21 +133,8 @@ pub fn load(config_dir: &Path, profiles: Vec<VpnProfile>) -> BTreeMap<ProfileId,
     entries
 }
 
-fn read(path: &PathBuf) -> Result<String, String> {
-    let file = std::fs::File::open(path).map_err(|error| format!("open profile: {error}"))?;
-    let mut body = String::new();
-    file.take(MAX_PROFILE_BYTES + 1)
-        .read_to_string(&mut body)
-        .map_err(|error| format!("read profile: {error}"))?;
-    if body.len() as u64 > MAX_PROFILE_BYTES {
-        return Err("profile is larger than 4 MiB".into());
-    }
-    Ok(body)
-}
-
 fn parse(
     profile: &VpnProfile,
-    body: &str,
     cache: &mut EndpointCache,
     endpoints: &mut Vec<ResolvedEndpoint>,
 ) -> Result<Spec, String> {
@@ -158,6 +142,7 @@ fn parse(
     let mut server_ips = BTreeSet::new();
     let mut group = None;
     let mut mark = None;
+    let mut fwmark = false;
     let mut resolve = |host: &str, port: u16, servers: &mut BTreeSet<IpAddr>| {
         if let Some(address) = cache.resolve(host, port) {
             servers.insert(address);
@@ -168,8 +153,7 @@ fn parse(
     };
     let (protocol, dns) = match profile.protocol {
         ProtocolKind::WireGuard => {
-            let parsed =
-                crate::wireguard::parser::parse_wg_conf(body).map_err(|error| error.to_string())?;
+            let parsed = crate::wireguard::parser::parse_wg_file(&profile.config_path)?;
             for peer in &parsed.peers {
                 routes.extend(peer.allowed_ips.iter().copied());
                 if let Some(endpoint) = peer.endpoint {
@@ -179,11 +163,11 @@ fn parse(
                     resolve(host, port, &mut server_ips);
                 }
             }
+            fwmark = parsed.fwmark;
             (ProtocolKind::WireGuard, parsed.dns_request())
         }
         ProtocolKind::OpenVpn => {
-            let parsed =
-                crate::openvpn::parser::parse_ovpn_conf(body).map_err(|error| error.to_string())?;
+            let parsed = crate::openvpn::parser::parse_ovpn_file(&profile.config_path)?;
             if parsed
                 .redirect_gateway
                 .as_ref()
@@ -201,7 +185,8 @@ fn parse(
         }
         // The daemon installs its own routes and DNS.
         ProtocolKind::Mesh(driver) => {
-            let (host, port) = crate::mesh::MeshProfile::parse(body)?.server()?;
+            let (host, port) =
+                crate::mesh::MeshProfile::parse_file(&profile.config_path)?.server()?;
             resolve(&host, port, &mut server_ips);
             group = Some(crate::control::killswitch::TRANSPORT_GROUP);
             mark = driver.transport_mark();
@@ -219,6 +204,7 @@ fn parse(
         dns,
         group,
         mark,
+        fwmark,
     })
 }
 
@@ -230,23 +216,37 @@ mod tests {
         serde_json::from_str(entry).unwrap()
     }
 
-    /// The daemon owns its routes and DNS; Vortix only needs the management server.
-    #[test]
-    fn a_mesh_profile_plans_no_routes_or_dns() {
+    fn spec_of(protocol: ProtocolKind, body: &str) -> Result<Spec, String> {
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("profile");
+        std::fs::write(&config_path, body).unwrap();
         let profile = VpnProfile {
             id: ProfileId::new("a".repeat(64)),
-            name: "mesh".into(),
-            protocol: ProtocolKind::Mesh(crate::mesh::MeshDriver::NetBird),
+            name: "p".into(),
+            protocol,
             location: String::new(),
-            config_path: PathBuf::new(),
+            config_path,
             last_used: None,
             group: None,
         };
-        let spec = parse(
-            &profile,
+        parse(&profile, &mut EndpointCache::default(), &mut Vec::new())
+    }
+
+    #[test]
+    fn an_oversized_profile_is_refused_before_parsing() {
+        let body = "#".repeat(4 * 1024 * 1024 + 1);
+        assert_eq!(
+            spec_of(ProtocolKind::OpenVpn, &body).unwrap_err(),
+            "profile is larger than 4 MiB"
+        );
+    }
+
+    /// The daemon owns its routes and DNS; Vortix only needs the management server.
+    #[test]
+    fn a_mesh_profile_plans_no_routes_or_dns() {
+        let spec = spec_of(
+            ProtocolKind::Mesh(crate::mesh::MeshDriver::NetBird),
             "server_url = \"https://127.0.0.1:33073\"\nauth_key = \"K\"",
-            &mut EndpointCache::default(),
-            &mut Vec::new(),
         )
         .unwrap();
         assert!(spec.routes.is_empty());
@@ -259,6 +259,21 @@ mod tests {
         assert_eq!(
             spec.server_ips.into_iter().collect::<Vec<_>>(),
             ["127.0.0.1".parse::<IpAddr>().unwrap()]
+        );
+    }
+
+    /// A trailing comment once dropped the route and the endpoint: a full tunnel planned as split.
+    #[test]
+    fn a_commented_wireguard_profile_is_full_with_its_server() {
+        let spec = spec_of(
+            ProtocolKind::WireGuard,
+            "[Interface]\nPrivateKey = abc\nAddress = 10.0.0.2/32\n[Peer]\nPublicKey = xyz\nAllowedIPs = 0.0.0.0/0 # all\nEndpoint = 203.0.113.7:51820 # nl\n",
+        )
+        .unwrap();
+        assert!(crate::cidr::is_full(&spec.routes), "{:?}", spec.routes);
+        assert_eq!(
+            spec.server_ips.into_iter().collect::<Vec<_>>(),
+            ["203.0.113.7".parse::<IpAddr>().unwrap()]
         );
     }
 

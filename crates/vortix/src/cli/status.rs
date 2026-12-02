@@ -49,11 +49,6 @@ pub struct StatusSnapshot {
     pub observation_complete: bool,
 }
 
-/// Printed instead of "Disconnected" when nothing was seen but the scan was
-/// incomplete: an unprivileged `status` cannot see `WireGuard` tunnels.
-const UNKNOWN_HEADLINE: &str =
-    "? Tunnel state unknown: VPN tunnels are only visible to root. Run: sudo vortix status";
-
 impl StatusSnapshot {
     /// Nothing seen, but the scan could not see everything.
     #[must_use]
@@ -90,7 +85,7 @@ pub fn scan_status(
             .interface()
             .map(str::to_string)
     };
-    let sessions: Vec<SessionStatus> = active
+    let mut sessions: Vec<SessionStatus> = active
         .iter()
         .map(|session| session_status(session, profiles, config, config_dir))
         .collect();
@@ -99,6 +94,20 @@ pub fn scan_status(
             .iter()
             .position(|session| session.interface.as_deref() == Some(interface.as_str()))
     });
+    // A primary whose DNS was not applied is not healthy, whatever its handshake says.
+    if let Some(session) = primary.and_then(|index| sessions.get_mut(index)) {
+        if profiles
+            .iter()
+            .find(|profile| session.profile.as_deref() == Some(profile.name.as_str()))
+            .is_some_and(|profile| {
+                crate::control::dns::catch_all_unapplied(config_dir, &profile.id)
+            })
+        {
+            session.health = Some(crate::tunnel::ConnectionHealth::Degraded {
+                reason: crate::tunnel::DegradedReason::DnsNotApplied,
+            });
+        }
+    }
     StatusSnapshot {
         sessions,
         primary,
@@ -116,6 +125,12 @@ fn session_status(
 ) -> SessionStatus {
     let profile = profiles.iter().find(|p| p.name == session.name);
     let proto = profile.map(|p| p.protocol);
+    let uptime = |started: std::time::SystemTime| {
+        std::time::SystemTime::now()
+            .duration_since(started)
+            .ok()
+            .map(|d| d.as_secs())
+    };
     // Direct scanner state is observation-only. Even a fresh or historically
     // non-zero handshake timestamp cannot recreate the current attempt
     // generation and ownership receipt.
@@ -130,12 +145,7 @@ fn session_status(
         generation: None,
         profile: Some(session.name.clone()),
         protocol: proto.map(|p| format!("{p}")),
-        uptime_secs: session.started_at.and_then(|started| {
-            std::time::SystemTime::now()
-                .duration_since(started)
-                .ok()
-                .map(|d| d.as_secs())
-        }),
+        uptime_secs: session.started_at.and_then(uptime),
         server: nonempty(&session.details.endpoint),
         interface: nonempty(&session.details.interface),
         internal_ip: nonempty(&session.details.internal_ip),
@@ -171,6 +181,8 @@ fn session_status(
             });
         }
     }
+    // Kernel WireGuard leaves no runtime file to date it; the receipt does.
+    status.uptime_secs = status.uptime_secs.or_else(|| uptime(receipt.connected_at));
     status.connection_state = "connected".into();
     status.generation = Some(receipt.generation);
     status.health = Some(current);
@@ -319,13 +331,16 @@ pub(super) fn handle_status(
         OutputMode::Json => {
             let next = if is_present {
                 vec![
-                    "sudo vortix down --json".into(),
-                    "vortix list --json".into(),
+                    super::output::sudo_command(&["down", "--json"]),
+                    crate::cli::output::vortix_command(&["list", "--json"]),
                 ]
             } else {
                 vec![
-                    "vortix list --json".into(),
-                    "sudo vortix up <PROFILE> --json".into(),
+                    crate::cli::output::vortix_command(&["list", "--json"]),
+                    format!(
+                        "{} <PROFILE> --json",
+                        crate::cli::output::sudo_command(&["up"])
+                    ),
                 ]
             };
             print_success(mode, "status", &data, next);
@@ -427,21 +442,24 @@ fn run_watch(interval: u64, config: &AppConfig, config_dir: &Path, mode: OutputM
                 println!("{}", serde_json::to_string(&line).unwrap_or_default());
             }
             OutputMode::Human => {
-                use std::io::Write;
+                use std::io::{IsTerminal as _, Write as _};
                 let focus = snap.focus();
-                if let Some(session) =
-                    focus.filter(|session| session.connection_state == "connected")
-                {
-                    print!("\r{}", human_status_headline(focus));
-                    if let Some(up) = session.uptime_secs {
-                        let m = up / 60;
-                        let s = up % 60;
-                        print!(" ({m}m{s}s)");
+                let mut line = match focus.filter(|s| s.connection_state == "connected") {
+                    Some(session) => {
+                        human_status_headline(focus)
+                            + &session.uptime_secs.map_or_else(String::new, |up| {
+                                format!(" ({}m{}s)", up / 60, up % 60)
+                            })
                     }
-                    print!("    ");
+                    None => snapshot_headline(&snap),
+                };
+                // A terminal redraws one line; a pipe or file gets a line per update.
+                if std::io::stdout().is_terminal() {
+                    line = format!("\r{line}    ");
                 } else {
-                    print!("\r{}    ", snapshot_headline(&snap));
+                    line.push('\n');
                 }
+                print!("{line}");
                 let _ = std::io::stdout().flush();
             }
             OutputMode::Quiet => {}
@@ -481,7 +499,10 @@ fn other_tunnel_lines(snap: &StatusSnapshot) -> Vec<String> {
 
 fn snapshot_headline(snap: &StatusSnapshot) -> String {
     if snap.state_unknown() {
-        UNKNOWN_HEADLINE.to_string()
+        format!(
+            "? Tunnel state unknown: VPN tunnels are only visible to root. Run: {}",
+            crate::cli::output::sudo_command(&["status"])
+        )
     } else {
         human_status_headline(snap.focus())
     }
@@ -594,7 +615,11 @@ mod handshake_status_tests {
         assert_eq!(snapshot_headline(&snap), "○ Disconnected");
         snap.observation_complete = false;
         assert!(snapshot_headline(&snap).starts_with("? Tunnel state unknown"));
-        assert!(snapshot_headline(&snap).contains("sudo vortix status"));
+        let headline = snapshot_headline(&snap);
+        assert!(
+            headline.contains("sudo vortix") && headline.ends_with(" status"),
+            "{headline}"
+        );
     }
 
     fn session(name: &str, interface: &str) -> SessionStatus {
@@ -675,7 +700,7 @@ mod handshake_status_tests {
                 Some("WireGuard"),
                 60,
             ),
-            Some("◐ Connecting wg13 (WireGuard) — verifying the tunnel and network policy; this may take up to 60s (Ctrl-C stops waiting, not the connecting)…".into())
+            Some("◐ Connecting wg13 (WireGuard) — verifying the tunnel and network policy; this may take up to 60s (Ctrl-C cancels)…".into())
         );
         assert_eq!(
             lifecycle_progress_message(
@@ -685,7 +710,7 @@ mod handshake_status_tests {
                 None,
                 30,
             ),
-            Some("◐ Disconnecting wg12 — verifying the tunnel and network policy; this may take up to 30s (Ctrl-C stops waiting, not the disconnecting)…".into())
+            Some("◐ Disconnecting wg12 — verifying the tunnel and network policy; this may take up to 30s…".into())
         );
         assert!(lifecycle_progress_message(
             OutputMode::Json,
@@ -726,6 +751,61 @@ mod handshake_status_tests {
             connection_health_entry(snap.health.as_ref().unwrap()).status,
             "healthy"
         );
+    }
+
+    /// Kernel `WireGuard` has no runtime file to date it; the receipt's connect
+    /// time gives its uptime instead of none.
+    #[test]
+    fn a_wireguard_tunnel_without_a_start_time_takes_it_from_its_receipt() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = VpnProfile {
+            id: crate::profile::ProfileId::new("corp"),
+            name: "corp".into(),
+            protocol: ProtocolKind::WireGuard,
+            location: String::new(),
+            config_path: dir.path().join("corp.conf"),
+            last_used: None,
+            group: None,
+        };
+        let at = std::time::SystemTime::now() - Duration::from_secs(5);
+        let handshake = crate::tunnel::HandshakeEvidence {
+            generation: 1,
+            peer_public_key: "peer-a".into(),
+            handshake_at: at,
+            observed_at: at,
+            allowed_routes: vec!["0.0.0.0/0".into()],
+        };
+        crate::wireguard::receipt::issue(
+            dir.path(),
+            &profile.id,
+            "wg0".into(),
+            1,
+            handshake,
+            vec![],
+        )
+        .unwrap();
+        let session = scanner::ActiveSession {
+            name: "corp".into(),
+            details: crate::tunnel::DetailedConnectionInfo {
+                interface: "wg0".into(),
+                ..Default::default()
+            },
+            wireguard_peers: vec![crate::tunnel::TunnelPeerStatus {
+                public_key: "peer-a".into(),
+                endpoint: None,
+                allowed_routes: vec!["0.0.0.0/0".into()],
+                latest_handshake: Some(at),
+                evidence_observed_at: at,
+                evidence_generation: 0,
+                persistent_keepalive: None,
+                bytes_rx: 0,
+                bytes_tx: 0,
+            }],
+            ..Default::default()
+        };
+        let status = session_status(&session, &[profile], &AppConfig::default(), dir.path());
+        assert_eq!(status.connection_state, "connected");
+        assert!(status.uptime_secs.is_some());
     }
 
     #[test]

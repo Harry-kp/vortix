@@ -65,6 +65,14 @@ impl MeshDriver {
         }
     }
 
+    /// The vendor's command and the arguments that print its version.
+    #[must_use]
+    pub const fn version_command(self) -> (&'static str, &'static [&'static str]) {
+        match self {
+            Self::NetBird => ("netbird", &["version"]),
+        }
+    }
+
     /// Every driver's profile extension, for messages: `.netbird`.
     #[must_use]
     pub fn extensions() -> String {
@@ -241,6 +249,11 @@ pub struct MeshProfile {
 }
 
 impl MeshProfile {
+    /// Read and parse the profile at `path`.
+    pub fn parse_file(path: &Path) -> Result<Self, String> {
+        Self::parse(&crate::profile::read_profile_body(path)?)
+    }
+
     pub fn parse(content: &str) -> Result<Self, String> {
         let profile: Self = toml::from_str(content).map_err(|error: toml::de::Error| {
             // The error's own text quotes the line, which may hold the key.
@@ -307,6 +320,7 @@ fn profile_from_words_in(words: &str, root: &Path) -> Option<(MeshDriver, Result
         .into_iter()
         .find(|driver| first.eq_ignore_ascii_case(driver.slug()))?;
     let server_url = match words.next() {
+        Some(_) if words.next().is_some() => Err("a server URL has no spaces".to_string()),
         // A bare server name means its https address.
         Some(url) if url.contains("://") => Ok(url.to_string()),
         Some(host) => Ok(format!("https://{host}")),
@@ -538,7 +552,7 @@ impl MeshTunnel {
             vec![socket.clone()],
             None,
         )
-        .map_err(|error| TunnelError::Subprocess(format!("{name} custody: {error}")))?;
+        .map_err(|error| TunnelError::Subprocess(format!("start the {name} daemon: {error}")))?;
 
         let started = self.connect(profile, &settings, &cli, &socket, &state_dir, &custody);
         if let Err(error) = started {
@@ -579,7 +593,13 @@ impl MeshTunnel {
         custody: &crate::process::CustodianHandshake,
     ) -> Result<(), TunnelError> {
         let driver = self.driver;
-        wait_for(socket, self.remaining()?)?;
+        wait_for(
+            socket,
+            self.remaining()?,
+            custody,
+            &driver.log_path(&profile.id),
+        )?;
+        let budget = self.remaining()?;
         // A fresh daemon may not report that it needs a login, so the key goes
         // with every connect; a registered device logs in by its own key.
         let key_file = settings
@@ -593,7 +613,6 @@ impl MeshTunnel {
             driver.up(settings, key_file.as_deref()),
         );
         // A sign-in gets its own window; anything else keeps the connect's.
-        let budget = self.remaining()?;
         up.timeout = Some(budget.max(LOGIN_WAIT));
         let (lines, printed) = std::sync::mpsc::channel();
         up.stdout_lines = Some(lines);
@@ -709,7 +728,7 @@ pub fn observe(
     driver: MeshDriver,
     profile_id: &ProfileId,
 ) -> Option<crate::control::scanner::ActiveSession> {
-    let custody = running_owner(profile_id)?;
+    let custody = crate::process::custodian::running(profile_id)?;
     let socket = driver.socket(profile_id);
     let cli = binary(driver.slug()).ok();
     let mut session = cli
@@ -785,14 +804,16 @@ pub fn forget(driver: MeshDriver, profile_id: &ProfileId) -> std::io::Result<()>
     }
 }
 
-/// The custodian's receipt for a daemon Vortix started earlier, if it is still
-/// running.
+/// Whether this process can remove a profile's identity: as root, or when
+/// there is none.
 #[must_use]
-pub fn running_owner(profile_id: &ProfileId) -> Option<crate::process::CustodianHandshake> {
-    let custody = crate::process::custodian::load_handshake(profile_id).ok()??;
-    crate::process::custodian::remote_status(&custody.identity)
-        .unwrap_or(false)
-        .then_some(custody)
+pub fn can_forget(driver: MeshDriver, profile_id: &ProfileId) -> bool {
+    crate::platform::is_root() || absent(&driver.state_dir(profile_id))
+}
+
+/// Known not to exist; a directory this user cannot read may hide it.
+fn absent(path: &Path) -> bool {
+    matches!(std::fs::symlink_metadata(path), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
 }
 
 /// A daemon listens on this socket; a file left by a crash does not count.
@@ -952,11 +973,30 @@ fn up_failure(
     })
 }
 
-fn wait_for(socket: &Path, timeout: Duration) -> Result<(), TunnelError> {
+/// The daemon's control socket appears, unless the daemon exits first: then
+/// the last line of its log says why.
+fn wait_for(
+    socket: &Path,
+    timeout: Duration,
+    custody: &crate::process::CustodianHandshake,
+    log: &Path,
+) -> Result<(), TunnelError> {
     let start = Instant::now();
     while start.elapsed() < timeout {
         if socket.exists() {
             return Ok(());
+        }
+        if matches!(
+            crate::process::custodian::remote_status(&custody.identity),
+            Ok(false) | Err(crate::process::custodian::CustodianError::NotOwned)
+        ) {
+            let text =
+                String::from_utf8_lossy(&std::fs::read(log).unwrap_or_default()).into_owned();
+            let last = text
+                .lines()
+                .rfind(|line| !line.trim().is_empty())
+                .map_or_else(|| format!("see {}", log.display()), str::to_string);
+            return Err(TunnelError::DaemonExited(last));
         }
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -1019,8 +1059,10 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<(), TunnelError> {
 /// The daemon reports a server other than the profile's when something on
 /// this computer overrides it, such as an organization's device management.
 fn server_overridden(name: &str, settings: &MeshProfile, reported: &str) -> Option<String> {
-    let (host, port) = reported.rsplit_once(':')?;
-    let port: u16 = port.parse().ok()?;
+    if !reported.contains(':') {
+        return None;
+    }
+    let (host, port) = server(&format!("https://{reported}")).ok()?;
     let (ours, our_port) = settings.server().ok()?;
     (!host.eq_ignore_ascii_case(&ours) || port != our_port).then(|| {
         format!(
@@ -1042,6 +1084,52 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_identity_behind_an_unreadable_directory_is_not_assumed_gone() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        assert!(absent(&dir.path().join("none")));
+        let locked = dir.path().join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let hidden = absent(&locked.join("identity"));
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(crate::platform::is_root() || !hidden);
+    }
+
+    /// A daemon that exits before its socket appears is reported at once,
+    /// with its log's last line, not after the whole connect timeout.
+    #[test]
+    fn a_daemon_that_exits_at_start_is_not_a_timeout() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("netbird.log");
+        std::fs::write(
+            &log,
+            "INFO starting\nFATAL listen udp :51820: address already in use\n\n",
+        )
+        .unwrap();
+        let identity =
+            crate::process::ManagedProcessId::generate(ProfileId::generate().unwrap()).unwrap();
+        let gone = crate::process::CustodianHandshake {
+            identity,
+            pid: u32::MAX,
+            operation_id: None,
+        };
+        let start = Instant::now();
+        let error = wait_for(
+            &dir.path().join("sock"),
+            Duration::from_secs(5),
+            &gone,
+            &log,
+        )
+        .unwrap_err();
+        assert!(start.elapsed() < Duration::from_secs(1));
+        assert!(
+            matches!(&error, TunnelError::DaemonExited(why) if why.ends_with("address already in use")),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn a_server_overridden_on_this_computer_is_named() {
         let company = MeshProfile {
             server_url: "https://nb.corp.example".into(),
@@ -1056,6 +1144,13 @@ mod tests {
         let message = server_overridden("NetBird", &company, "spider.example.com:443").unwrap();
         assert!(message.contains("set to use spider.example.com, not nb.corp.example"));
         assert!(server_overridden("NetBird", &company, "nb.corp.example:33073").is_some());
+        let v6 = MeshProfile {
+            server_url: "https://[2001:db8::1]:443".into(),
+            auth_key: None,
+            identity: None,
+        };
+        assert_eq!(server_overridden("NetBird", &v6, "[2001:db8::1]:443"), None);
+        assert!(server_overridden("NetBird", &v6, "[2001:db8::2]:443").is_some());
     }
 
     #[test]
@@ -1088,6 +1183,9 @@ mod tests {
             Some((MeshDriver::NetBird, "https://nb.corp.example".into()))
         );
         assert!(profile_from_words("netbird ftp://nb.corp").is_some_and(|(_, text)| text.is_err()));
+        assert!(
+            profile_from_words("netbird https://nb corp").is_some_and(|(_, text)| text.is_err())
+        );
         assert!(profile_from_words("work.conf").is_none());
         assert!(
             profile_from_words("NetBird").is_some(),

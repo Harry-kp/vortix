@@ -54,18 +54,21 @@ pub(super) fn handle_list(
     }
 
     if let Some(proto) = protocol_filter {
-        let proto_lower = proto.to_lowercase();
-        profiles.retain(|p| format!("{}", p.protocol).to_lowercase() == proto_lower);
+        profiles.retain(|p| p.protocol.to_string().eq_ignore_ascii_case(proto));
     }
 
-    if profiles.is_empty() {
+    if profiles.is_empty() && !names_only {
+        let import = crate::cli::output::vortix_command(&["import"]);
         match mode {
-            OutputMode::Human => println!("No profiles found. Import one: vortix import <PATH>"),
+            OutputMode::Human => match protocol_filter.filter(|_| !all.is_empty()) {
+                Some(proto) => println!("No profiles match --protocol {proto}."),
+                None => println!("No profiles found. Import one: {import} <PATH>"),
+            },
             OutputMode::Json => print_success(
                 mode,
                 "list",
                 &Vec::<ProfileEntry>::new(),
-                vec!["vortix import <PATH> --json".into()],
+                vec![format!("{import} <PATH> --json")],
             ),
             OutputMode::Quiet => {}
         }
@@ -106,18 +109,8 @@ pub(super) fn handle_list(
     match mode {
         OutputMode::Human => {
             // Calculate column widths
-            let max_name = entries
-                .iter()
-                .map(|e| e.name.len())
-                .max()
-                .unwrap_or(4)
-                .max(4);
-            let max_proto = entries
-                .iter()
-                .map(|e| e.protocol.len())
-                .max()
-                .unwrap_or(8)
-                .max(8);
+            let max_name = entries.iter().map(|e| e.name.len()).fold(4, usize::max);
+            let max_proto = entries.iter().map(|e| e.protocol.len()).fold(8, usize::max);
             println!(
                 "  {:<width_n$}  {:<width_p$}  LAST USED",
                 "NAME",
@@ -143,8 +136,14 @@ pub(super) fn handle_list(
                 "list",
                 &entries,
                 vec![
-                    "vortix show <PROFILE> --json".into(),
-                    "sudo vortix up <PROFILE> --json".into(),
+                    format!(
+                        "{} <PROFILE> --json",
+                        crate::cli::output::vortix_command(&["show"])
+                    ),
+                    format!(
+                        "{} <PROFILE> --json",
+                        crate::cli::output::sudo_command(&["up"])
+                    ),
                 ],
             );
         }
@@ -317,7 +316,7 @@ pub(super) fn handle_import(
     match resolve_target(file) {
         Ok(ImportTarget::Url(url)) => {
             if matches!(mode, OutputMode::Human) {
-                println!("Downloading...");
+                println!("Downloading…");
             }
             match crate::config::import::download_profile(&url) {
                 Ok(downloaded_path) => {
@@ -326,7 +325,7 @@ pub(super) fn handle_import(
                     crate::config::import::cleanup_temp_download(&downloaded_path);
                     match result {
                         Ok(profile) => {
-                            print_import_success(&profile, mode);
+                            print_import_success(&profile, &downloaded_path, mode);
                             0
                         }
                         Err(e) => {
@@ -363,7 +362,7 @@ pub(super) fn handle_import(
             crate::config::import::cleanup_temp_download(&path);
             match imported {
                 Ok(profile) => {
-                    print_import_success(&profile, mode);
+                    print_import_success(&profile, &path, mode);
                     0
                 }
                 Err(e) => {
@@ -373,7 +372,7 @@ pub(super) fn handle_import(
                         CliError {
                             code: "import_failed",
                             message: format!("Import failed: {e}"),
-                            hint: None,
+                            hint: sudo_hint_if_unreadable(&path),
                         },
                         ExitCode::GeneralError,
                     );
@@ -399,6 +398,14 @@ pub(super) fn handle_import(
     }
 }
 
+/// Root can read it: say so, as for any root-only path.
+fn sudo_hint_if_unreadable(path: &Path) -> Option<String> {
+    (!crate::platform::is_root()
+        && std::fs::File::open(path)
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied))
+    .then(|| format!("Re-run with: {}", crate::cli::output::rerun_with_sudo()))
+}
+
 fn import_profile_via_control(
     path: &Path,
     config: &AppConfig,
@@ -418,7 +425,11 @@ struct ImportData {
     config_path: String,
 }
 
-fn print_import_success(profile: &crate::config::profiles::VpnProfile, mode: OutputMode) {
+fn print_import_success(
+    profile: &crate::config::profiles::VpnProfile,
+    source: &Path,
+    mode: OutputMode,
+) {
     let data = ImportData {
         name: profile.name.clone(),
         protocol: format!("{}", profile.protocol),
@@ -428,9 +439,20 @@ fn print_import_success(profile: &crate::config::profiles::VpnProfile, mode: Out
     match mode {
         OutputMode::Human => {
             println!("✓ Imported '{}'", profile.name);
+            if let Some(requested) = source
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .filter(|stem| *stem != profile.name)
+            {
+                println!(
+                    "  A profile named '{requested}' already exists, so this one is '{}'.",
+                    profile.name
+                );
+            }
             println!("  Protocol:  {}", profile.protocol);
             println!("  Location:  {}", profile.location);
             println!("  Config:    {}", profile.config_path.display());
+            let mut signs_in = false;
             if let crate::profile::ProtocolKind::Mesh(driver) = profile.protocol {
                 if crate::mesh::app_running(driver) {
                     let [stop, uninstall] = crate::mesh::stop_commands(driver);
@@ -439,28 +461,28 @@ fn print_import_success(profile: &crate::config::profiles::VpnProfile, mode: Out
                     );
                     println!("Turn it off so Vortix runs your network: {stop} && {uninstall}");
                 }
-                let signs_in = std::fs::read_to_string(&profile.config_path)
+                signs_in = std::fs::read_to_string(&profile.config_path)
                     .ok()
                     .and_then(|text| crate::mesh::MeshProfile::parse(&text).ok())
                     .is_some_and(|mesh| mesh.auth_key.is_none() && mesh.identity.is_none());
-                println!(
-                    "\nNext: sudo vortix up {}{}",
-                    profile.name,
-                    if signs_in {
-                        "  (it shows a link to sign in)"
-                    } else {
-                        ""
-                    }
-                );
             }
+            println!(
+                "\nNext: {}{}",
+                super::output::sudo_command(&["up", &profile.name]),
+                if signs_in {
+                    "  (it shows a link to sign in)"
+                } else {
+                    ""
+                }
+            );
         }
         OutputMode::Json => print_success(
             mode,
             "import",
             &data,
             vec![
-                format!("sudo vortix up {} --json", profile.name),
-                "vortix list --json".into(),
+                super::output::sudo_command(&["up", &profile.name, "--json"]),
+                crate::cli::output::vortix_command(&["list", "--json"]),
             ],
         ),
         OutputMode::Quiet => {}
@@ -476,29 +498,26 @@ fn import_from_directory(
     let mut imported = Vec::new();
     let mut failed = 0;
 
-    match std::fs::read_dir(dir_path) {
-        Ok(entries) => {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.is_file() && crate::profile::has_profile_extension(&path) {
-                    match import_profile_via_control(&path, config, config_dir) {
-                        Ok(profile) => {
-                            if matches!(mode, OutputMode::Human) {
-                                println!("  ✓ {}", profile.name);
-                            }
-                            imported.push(ImportData {
-                                name: profile.name,
-                                protocol: format!("{}", profile.protocol),
-                                location: profile.location,
-                                config_path: profile.config_path.to_string_lossy().to_string(),
-                            });
+    match crate::profile::importable_profile_paths(dir_path) {
+        Ok(paths) => {
+            for path in paths {
+                match import_profile_via_control(&path, config, config_dir) {
+                    Ok(profile) => {
+                        if matches!(mode, OutputMode::Human) {
+                            println!("  ✓ {}", profile.name);
                         }
-                        Err(e) => {
-                            if matches!(mode, OutputMode::Human) {
-                                eprintln!("  ✗ {} - {}", path.display(), e);
-                            }
-                            failed += 1;
+                        imported.push(ImportData {
+                            name: profile.name,
+                            protocol: format!("{}", profile.protocol),
+                            location: profile.location,
+                            config_path: profile.config_path.to_string_lossy().to_string(),
+                        });
+                    }
+                    Err(e) => {
+                        if matches!(mode, OutputMode::Human) {
+                            eprintln!("  ✗ {} - {}", path.display(), e);
                         }
+                        failed += 1;
                     }
                 }
             }
@@ -510,7 +529,7 @@ fn import_from_directory(
                 CliError {
                     code: "io_error",
                     message: format!("Cannot read directory: {e}"),
-                    hint: None,
+                    hint: sudo_hint_if_unreadable(dir_path),
                 },
                 ExitCode::GeneralError,
             );
@@ -546,7 +565,12 @@ fn import_from_directory(
             );
         }
         OutputMode::Json => {
-            print_success(mode, "import", &imported, vec!["vortix list --json".into()]);
+            print_success(
+                mode,
+                "import",
+                &imported,
+                vec![crate::cli::output::vortix_command(&["list", "--json"])],
+            );
         }
         OutputMode::Quiet => {}
     }
@@ -560,6 +584,7 @@ struct ShowData {
     protocol: String,
     location: String,
     config_path: String,
+    profile_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     raw_config: Option<String>,
 }
@@ -600,6 +625,7 @@ pub(super) fn handle_show(profile_name: &str, raw: bool, mode: OutputMode) -> i3
         protocol: format!("{}", profile.protocol),
         location: profile.location.clone(),
         config_path: profile.config_path.to_string_lossy().to_string(),
+        profile_id: profile.id.as_str().to_string(),
         raw_config: raw_content.clone(),
     };
 
@@ -617,7 +643,11 @@ pub(super) fn handle_show(profile_name: &str, raw: bool, mode: OutputMode) -> i3
             mode,
             "show",
             &data,
-            vec![format!("sudo vortix up {} --json", profile.name)],
+            vec![super::output::sudo_command(&[
+                "up",
+                &profile.name,
+                "--json",
+            ])],
         ),
         OutputMode::Quiet => {}
     }
@@ -634,7 +664,6 @@ pub(super) fn require_profile_inactive(
     active_name: &str,
     requested_name: &str,
     command: &str,
-    retry_command: &str,
     mode: OutputMode,
 ) {
     let active = crate::control::scanner::get_active_profiles(profiles);
@@ -647,11 +676,40 @@ pub(super) fn require_profile_inactive(
                 message: format!(
                     "Cannot {command} active profile '{requested_name}' — disconnect first"
                 ),
-                hint: Some(format!("sudo vortix down && {retry_command}")),
+                hint: Some(format!(
+                    "{} && {}",
+                    super::output::sudo_command(&["down", active_name]),
+                    super::output::this_command()
+                )),
             },
             ExitCode::StateConflict,
         );
     }
+}
+
+/// Asks before a delete; `--json` and `-q` cannot prompt, so they exit with an error.
+fn confirm_delete(profile_name: &str, mode: OutputMode) -> bool {
+    if mode != OutputMode::Human {
+        print_error_and_exit(
+            mode,
+            "delete",
+            CliError {
+                code: "usage",
+                message: format!(
+                    "Refusing to delete '{profile_name}' without --yes: --json and --quiet do not prompt"
+                ),
+                hint: Some(format!(
+                    "Re-run with: {}",
+                    crate::cli::output::vortix_command(&["delete", profile_name, "--yes"])
+                )),
+            },
+            ExitCode::PermissionDenied,
+        );
+    }
+    eprint!("Delete profile '{profile_name}'? [y/N] ");
+    let _ = std::io::Write::flush(&mut std::io::stderr());
+    let mut input = String::new();
+    std::io::stdin().read_line(&mut input).is_ok() && input.trim().eq_ignore_ascii_case("y")
 }
 
 pub(super) fn handle_delete(
@@ -672,26 +730,27 @@ pub(super) fn handle_delete(
     };
     let profile_id = profiles[idx].id.clone();
 
-    require_profile_inactive(
-        &profiles,
-        profile_name,
-        profile_name,
-        "delete",
-        &format!("vortix delete {profile_name}"),
-        mode,
-    );
-
-    if !yes && !matches!(mode, OutputMode::Json | OutputMode::Quiet) {
-        use std::io::Write;
-        eprint!("Delete profile '{profile_name}'? [y/N] ");
-        let _ = std::io::stderr().flush();
-        let mut input = String::new();
-        if std::io::stdin().read_line(&mut input).is_err()
-            || !input.trim().eq_ignore_ascii_case("y")
-        {
-            eprintln!("Cancelled");
-            return 0;
+    require_profile_inactive(&profiles, profile_name, profile_name, "delete", mode);
+    if let crate::profile::ProtocolKind::Mesh(driver) = profiles[idx].protocol {
+        if !crate::mesh::can_forget(driver, &profile_id) {
+            print_error_and_exit(
+                mode,
+                "delete",
+                CliError {
+                    code: "permission_denied",
+                    message: format!(
+                        "Deleting '{profile_name}' also removes its {driver} device identity, which only root can"
+                    ),
+                    hint: Some(format!("Re-run with: {}", crate::cli::output::rerun_with_sudo())),
+                },
+                ExitCode::PermissionDenied,
+            );
         }
+    }
+
+    if !yes && !confirm_delete(profile_name, mode) {
+        eprintln!("Cancelled");
+        return ExitCode::GeneralError.code();
     }
 
     // Profile mutation shares the same cross-process lifecycle authority as
@@ -712,14 +771,7 @@ pub(super) fn handle_delete(
         );
     };
     let fresh_name = fresh_profile.name.clone();
-    require_profile_inactive(
-        &fresh_profiles,
-        &fresh_name,
-        profile_name,
-        "delete",
-        &format!("vortix delete {profile_name}"),
-        mode,
-    );
+    require_profile_inactive(&fresh_profiles, &fresh_name, profile_name, "delete", mode);
 
     if let Err(error) =
         FsProfileStore::new(config_dir.join(constants::PROFILES_DIR_NAME)).delete(&profile_id)
@@ -745,7 +797,12 @@ pub(super) fn handle_delete(
 
     match mode {
         OutputMode::Human => println!("Deleted '{profile_name}'"),
-        OutputMode::Json => print_success(mode, "delete", &data, vec!["vortix list --json".into()]),
+        OutputMode::Json => print_success(
+            mode,
+            "delete",
+            &data,
+            vec![crate::cli::output::vortix_command(&["list", "--json"])],
+        ),
         OutputMode::Quiet => {}
     }
     0
@@ -769,46 +826,22 @@ pub(super) fn handle_rename(old: &str, new: &str, config_dir: &Path, mode: Outpu
     };
     let profile_id = profiles[idx].id.clone();
 
-    require_profile_inactive(
-        &profiles,
-        old,
-        old,
-        "rename",
-        &format!("vortix rename {old} {new}"),
-        mode,
-    );
-
     let trimmed = new.trim();
-    if trimmed.is_empty()
-        || trimmed.contains('/')
-        || trimmed.contains('\\')
-        || trimmed.contains("..")
-        || trimmed.starts_with('.')
-    {
+    if trimmed == old {
+        return print_renamed(old, trimmed, mode);
+    }
+    require_profile_inactive(&profiles, old, old, "rename", mode);
+
+    if let Err(message) = crate::profile::validate_profile_name(trimmed) {
         print_error_and_exit(
             mode,
             "rename",
             CliError {
                 code: "invalid_name",
-                message: "Invalid name: must not contain path separators or '..'".into(),
+                message,
                 hint: None,
             },
             ExitCode::GeneralError,
-        );
-    }
-    // Preserve the established CLI contract: renaming a profile to its
-    // current display name is reported as the same collision as any other
-    // occupied target, even though the storage port treats it as idempotent.
-    if trimmed == old {
-        print_error_and_exit(
-            mode,
-            "rename",
-            CliError {
-                code: "already_exists",
-                message: format!("A profile named '{trimmed}' already exists"),
-                hint: None,
-            },
-            ExitCode::StateConflict,
         );
     }
 
@@ -820,31 +853,8 @@ pub(super) fn handle_rename(old: &str, new: &str, config_dir: &Path, mode: Outpu
     else {
         print_error_and_exit(mode, "rename", err_not_found(old), ExitCode::NotFound);
     };
-    require_profile_inactive(
-        &fresh_profiles,
-        &fresh_profile.name,
-        old,
-        "rename",
-        &format!("vortix rename {old} {new}"),
-        mode,
-    );
+    require_profile_inactive(&fresh_profiles, &fresh_profile.name, old, "rename", mode);
 
-    if fresh_profile.protocol == crate::profile::ProtocolKind::WireGuard
-        && crate::profile::validate_wireguard_interface_name(trimmed).is_err()
-    {
-        print_error_and_exit(
-            mode,
-            "rename",
-            CliError {
-                code: "invalid_name",
-                message: format!(
-                    "'{trimmed}' is not a usable profile name. WireGuard names must be 1–15 characters using only letters, numbers, _, ., or -."
-                ),
-                hint: None,
-            },
-            ExitCode::GeneralError,
-        );
-    }
     if let Err(error) = FsProfileStore::new(config_dir.join(constants::PROFILES_DIR_NAME))
         .rename(&profile_id, trimmed)
     {
@@ -853,6 +863,11 @@ pub(super) fn handle_rename(old: &str, new: &str, config_dir: &Path, mode: Outpu
                 "already_exists",
                 format!("A profile named '{trimmed}' already exists"),
                 ExitCode::StateConflict,
+            ),
+            crate::config::profile_store::ProfileStoreError::InvalidWireGuardName(reason) => (
+                "invalid_name",
+                format!("'{trimmed}' is not a usable profile name. {reason}."),
+                ExitCode::GeneralError,
             ),
             crate::config::profile_store::ProfileStoreError::InvalidName(_) => (
                 "invalid_name",
@@ -876,7 +891,10 @@ pub(super) fn handle_rename(old: &str, new: &str, config_dir: &Path, mode: Outpu
             exit,
         );
     }
+    print_renamed(old, trimmed, mode)
+}
 
+fn print_renamed(old: &str, trimmed: &str, mode: OutputMode) -> i32 {
     let data = RenameData {
         old_name: old.into(),
         new_name: trimmed.into(),
@@ -884,7 +902,12 @@ pub(super) fn handle_rename(old: &str, new: &str, config_dir: &Path, mode: Outpu
 
     match mode {
         OutputMode::Human => println!("Renamed '{old}' → '{trimmed}'"),
-        OutputMode::Json => print_success(mode, "rename", &data, vec!["vortix list --json".into()]),
+        OutputMode::Json => print_success(
+            mode,
+            "rename",
+            &data,
+            vec![crate::cli::output::vortix_command(&["list", "--json"])],
+        ),
         OutputMode::Quiet => {}
     }
     0

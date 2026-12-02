@@ -81,57 +81,6 @@ impl KillSwitchMode {
         }
     }
 
-    /// The desired `KillSwitchState` for this mode given the current
-    /// connection status and the previous state. The canonical control
-    /// service combines this policy decision with authenticated platform
-    /// read-back before publishing effective protection truth.
-    ///
-    /// | Mode       | `is_connected` | `old_state`   | result     |
-    /// |------------|----------------|---------------|------------|
-    /// | `Off`      | (any)          | (any)         | `Disabled` |
-    /// | `Auto`     | true           | (any)         | `Armed`    |
-    /// | `Auto`     | false          | Blocking/Degraded | `Blocking` |
-    /// | `Auto`     | false          | Disabled/Armed | `Armed`    |
-    /// | `AlwaysOn` | (any)          | (any)         | `Blocking` |
-    ///
-    /// `AlwaysOn` always resolves to `Blocking` — the firewall stays
-    /// engaged whether the VPN is up or down. That's the canonical
-    /// Linux killswitch shape; tested by
-    /// `tests/integration/killswitch.sh`.
-    ///
-    /// # What the canonical control service delivers
-    ///
-    /// This is the policy the deprecated direct shim applies. The canonical
-    /// control service publishes effective state from firewall read-back
-    /// instead, so it delivers every row above *except* `Auto` + not
-    /// connected ⇒ `Blocking`: the pre-tunnel barrier does engage the
-    /// firewall on an unexpected drop, but it installs it without a gate
-    /// read-back, so no evidence reaches the snapshot to report it with.
-    /// See P0-22 in `docs/manual-testing/P0.md`.
-    #[must_use]
-    pub const fn desired_state(
-        self,
-        old_state: KillSwitchState,
-        is_connected: bool,
-    ) -> KillSwitchState {
-        match self {
-            Self::Off => KillSwitchState::Disabled,
-            Self::Auto => {
-                if is_connected {
-                    KillSwitchState::Armed
-                } else if matches!(
-                    old_state,
-                    KillSwitchState::Blocking | KillSwitchState::Degraded
-                ) {
-                    KillSwitchState::Blocking
-                } else {
-                    KillSwitchState::Armed
-                }
-            }
-            Self::AlwaysOn => KillSwitchState::Blocking,
-        }
-    }
-
     /// Two-line "what happens when …" explainer, suitable for the
     /// Security Guard panel.
     ///
@@ -149,7 +98,7 @@ impl KillSwitchMode {
             ),
             Self::AlwaysOn => (
                 "VPN up: only tunnel traffic permitted.",
-                "VPN down: no internet at all (canonical kill-switch shape).",
+                "VPN down: no internet until a VPN is back up.",
             ),
         }
     }
@@ -257,80 +206,6 @@ mod mode_tests {
             KillSwitchState::Degraded.status_detail(),
             Some("firewall policy unverified")
         );
-    }
-
-    #[test]
-    fn off_mode_always_disabled() {
-        for old in [
-            KillSwitchState::Disabled,
-            KillSwitchState::Armed,
-            KillSwitchState::Blocking,
-            KillSwitchState::Degraded,
-        ] {
-            for is_connected in [false, true] {
-                assert_eq!(
-                KillSwitchMode::Off.desired_state(old, is_connected),
-                KillSwitchState::Disabled,
-                "Off should always resolve to Disabled (old={old:?}, is_connected={is_connected})"
-            );
-            }
-        }
-    }
-
-    #[test]
-    fn auto_mode_is_armed_when_connected_blocking_when_dropped() {
-        // Connected → Armed (watching).
-        assert_eq!(
-            KillSwitchMode::Auto.desired_state(KillSwitchState::Armed, true),
-            KillSwitchState::Armed
-        );
-        // Not connected from a fresh state → Armed.
-        assert_eq!(
-            KillSwitchMode::Auto.desired_state(KillSwitchState::Disabled, false),
-            KillSwitchState::Armed
-        );
-        assert_eq!(
-            KillSwitchMode::Auto.desired_state(KillSwitchState::Armed, false),
-            KillSwitchState::Armed
-        );
-        // Not connected from a Blocking state → stays Blocking (preserves
-        // the post-drop block until user reconnects or releases).
-        assert_eq!(
-            KillSwitchMode::Auto.desired_state(KillSwitchState::Blocking, false),
-            KillSwitchState::Blocking
-        );
-        assert_eq!(
-            KillSwitchMode::Auto.desired_state(KillSwitchState::Degraded, false),
-            KillSwitchState::Blocking,
-            "degraded prior blocking intent must retry verification"
-        );
-    }
-
-    /// Regression for the `AlwaysOn` killswitch semantic fix (commit
-    /// `34f07e3`). Pre-fix, `AlwaysOn + is_connected → Armed` left the
-    /// firewall NOT engaged — the gap between a drop and reconnect
-    /// could leak. The integration test `tests/integration/killswitch.sh`
-    /// catches the kernel-level miss; this test catches the policy
-    /// decision at the pure-function level so a regression fires
-    /// here first.
-    #[test]
-    fn always_on_resolves_to_blocking_regardless_of_connection_or_history() {
-        for old in [
-            KillSwitchState::Disabled,
-            KillSwitchState::Armed,
-            KillSwitchState::Blocking,
-            KillSwitchState::Degraded,
-        ] {
-            for is_connected in [false, true] {
-                assert_eq!(
-                    KillSwitchMode::AlwaysOn.desired_state(old, is_connected),
-                    KillSwitchState::Blocking,
-                    "AlwaysOn must always resolve to Blocking — that's the \
-                 whole point of the mode. old={old:?}, \
-                 is_connected={is_connected}"
-                );
-            }
-        }
     }
 
     /// `cli_verb` ↔ `from_cli_verb` round-trip on every variant. Pins
@@ -587,6 +462,10 @@ pub struct PersistedState {
     /// during the emergency release.
     #[serde(default)]
     pub emergency_release_fence: bool,
+    /// The `pfctl -E` reference Vortix holds on macOS, released with `-X`.
+    /// Every save keeps it; files from older releases have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enable_token: Option<u64>,
 }
 
 impl PersistedState {
@@ -835,11 +714,6 @@ fn save_state_at(
     active_tunnels: Vec<PersistedTunnelInfo>,
     emergency_release_fence: bool,
 ) -> Result<()> {
-    // Ensure parent directory exists
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-
     let legacy_state = if state == KillSwitchState::Degraded {
         KillSwitchState::Armed
     } else {
@@ -855,12 +729,57 @@ fn save_state_at(
         vpn_server_ip: None,
         active_tunnels,
         emergency_release_fence,
+        enable_token: read_persisted(path).and_then(|stored| stored.enable_token),
     };
+    write_persisted(path, &persisted)
+}
 
-    let content = serde_json::to_string_pretty(&persisted).map_err(io::Error::other)?;
+fn read_persisted(path: &std::path::Path) -> Option<PersistedState> {
+    serde_json::from_str(&fs::read_to_string(path).ok()?).ok()
+}
 
+fn write_persisted(path: &std::path::Path, persisted: &PersistedState) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let content = serde_json::to_string_pretty(persisted).map_err(io::Error::other)?;
     atomic_write(path, content.as_bytes())?;
     Ok(())
+}
+
+/// The firewall enable reference recorded in the state file, if any.
+#[must_use]
+pub fn enable_token() -> Option<u64> {
+    read_persisted(&get_state_path()?)?.enable_token
+}
+
+/// Record or clear the firewall enable reference, keeping the rest of the record.
+///
+/// # Errors
+///
+/// Returns [`KillswitchError::Io`] when the state cannot be read or replaced.
+pub fn set_enable_token(token: Option<u64>) -> Result<()> {
+    let Some(path) = get_state_path() else {
+        return Ok(());
+    };
+    set_enable_token_at(&path, token)
+}
+
+fn set_enable_token_at(path: &std::path::Path, token: Option<u64>) -> Result<()> {
+    // An unreadable record is replaced, as every save replaces it.
+    let mut persisted = read_persisted(path).unwrap_or(PersistedState {
+        schema_version: PERSISTED_STATE_SCHEMA_V2,
+        mode: KillSwitchMode::default(),
+        state: KillSwitchState::default(),
+        effective_state: None,
+        vpn_interface: None,
+        vpn_server_ip: None,
+        active_tunnels: Vec::new(),
+        emergency_release_fence: false,
+        enable_token: None,
+    });
+    persisted.enable_token = token;
+    write_persisted(path, &persisted)
 }
 
 fn active_from_persisted(active: &[PersistedTunnelInfo]) -> Option<Vec<ActiveTunnelInfo>> {
@@ -1043,6 +962,7 @@ mod tests {
                 vpn_server_ip: None,
                 active_tunnels: Vec::new(),
                 emergency_release_fence: false,
+                enable_token: None,
             };
             assert_eq!(record.live_state(), state);
         }
@@ -1066,6 +986,7 @@ mod tests {
                 is_primary: true,
             }],
             emergency_release_fence: false,
+            enable_token: None,
         };
 
         let json = serde_json::to_string_pretty(&state).unwrap();
@@ -1186,6 +1107,7 @@ mod tests {
                 },
             ],
             emergency_release_fence: false,
+            enable_token: None,
         };
         let live = vec!["lo".to_string(), "eth0".to_string()];
         filter_phantom_tunnels(&mut state, &live);
@@ -1213,6 +1135,7 @@ mod tests {
                 is_primary: true,
             }],
             emergency_release_fence: false,
+            enable_token: None,
         };
         filter_phantom_tunnels(&mut state, &[]);
         assert_eq!(state.active_tunnels.len(), 1);
@@ -1257,6 +1180,40 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), b"hello");
         assert_eq!(fs::read(&victim).unwrap(), b"must survive");
         assert!(legacy_temp.is_symlink());
+    }
+
+    /// The held pf reference survives every save, including the emergency
+    /// `off`, until release clears it; older files read as holding none.
+    #[test]
+    fn enable_token_survives_saves_until_cleared() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(constants::KILLSWITCH_STATE_FILE);
+        let save = |fence| {
+            save_state_at(
+                &path,
+                KillSwitchMode::AlwaysOn,
+                KillSwitchState::Blocking,
+                Vec::new(),
+                fence,
+            )
+            .unwrap();
+        };
+        let token = || read_persisted(&path).and_then(|stored| stored.enable_token);
+        save(false);
+        assert_eq!(token(), None);
+
+        set_enable_token_at(&path, Some(18_446_744_073_709_551_000)).unwrap();
+        save(false);
+        save(true);
+        assert_eq!(token(), Some(18_446_744_073_709_551_000));
+        let record: PersistedState =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(record.emergency_release_fence);
+        assert_eq!(record.mode, KillSwitchMode::AlwaysOn);
+
+        set_enable_token_at(&path, None).unwrap();
+        assert_eq!(token(), None);
+        assert!(!fs::read_to_string(&path).unwrap().contains("enable_token"));
     }
 
     #[test]
@@ -1327,6 +1284,7 @@ mod tests {
             vpn_server_ip: None,
             active_tunnels: Vec::new(),
             emergency_release_fence: false,
+            enable_token: None,
         };
         let json = serde_json::to_string(&state).unwrap();
         let old: V1PersistedState = serde_json::from_str(&json).unwrap();

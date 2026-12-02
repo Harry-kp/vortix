@@ -62,6 +62,44 @@ use std::sync::OnceLock;
 
 static GLOBAL_RUNNER: OnceLock<CommandRunner> = OnceLock::new();
 
+static TERMINATE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+extern "C" fn termination_handler(_: libc::c_int) {
+    TERMINATE.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Turn `signals` into a flag the process polls with [`termination_requested`],
+/// so it can finish or roll back what it started instead of dying halfway.
+pub fn handle_termination(signals: &[libc::c_int]) {
+    // SAFETY: the handler only performs one lock-free atomic store.
+    #[allow(unsafe_code)]
+    unsafe {
+        // Reify to a pointer before the integer cast: a direct function-item
+        // cast is what `function_casts_as_integer` warns about.
+        let handler = termination_handler as *const () as libc::sighandler_t;
+        for signal in signals {
+            libc::signal(*signal, handler);
+        }
+    }
+}
+
+/// A process holds `pid`. Only a definite "no such process" says otherwise.
+#[must_use]
+pub fn is_running(pid: u32) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return true;
+    };
+    // SAFETY: signal zero only probes existence/permission.
+    #[allow(unsafe_code)]
+    let status = unsafe { libc::kill(pid, 0) };
+    status == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+}
+
+/// A signal [`handle_termination`] set up has arrived.
+pub fn termination_requested() -> bool {
+    TERMINATE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Get the process-wide runner. Unit tests that never install one get a
 /// mock that succeeds at every call; everything else gets the real runner,
 /// so a missing setup can never turn commands into silent successes.
@@ -89,7 +127,27 @@ pub fn runtime_handle() -> Option<tokio::runtime::Handle> {
 /// Run a one-shot subprocess through the process-wide runner. A non-zero
 /// exit is `Ok`: check `CommandOutcome::success`.
 pub fn run(spec: CommandSpec) -> Result<CommandOutcome, ProcessError> {
+    #[cfg(test)]
+    if let Some(mock) = THREAD_RUNNER.with(|slot| slot.borrow().clone()) {
+        return mock.run_sync(spec);
+    }
     global_runner().run_blocking(spec)
+}
+
+#[cfg(test)]
+thread_local! {
+    static THREAD_RUNNER: std::cell::RefCell<Option<MockRunner>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Answer [`run`] on this test's thread from `runner` while `f` runs, so a
+/// test can script failures without touching the shared runner.
+#[cfg(test)]
+pub fn with_runner<T>(runner: &MockRunner, f: impl FnOnce() -> T) -> T {
+    THREAD_RUNNER.with(|slot| slot.replace(Some(runner.clone())));
+    let result = f();
+    THREAD_RUNNER.with(std::cell::RefCell::take);
+    result
 }
 
 /// Run a simple unprivileged command and discard invocation errors.

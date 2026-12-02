@@ -315,6 +315,8 @@ pub enum DegradedReason {
     HighPacketLoss { loss_percent: f32 },
     /// Telemetry reports ICMP latency above the configured threshold.
     HighLatency { latency_ms: u64 },
+    /// The tunnel's resolvers were not applied, or their apply never finished.
+    DnsNotApplied,
 }
 
 /// Health summary for an up tunnel.
@@ -334,6 +336,29 @@ pub enum ConnectionHealth {
 }
 
 impl ConnectionHealth {
+    /// Equal apart from how long a handshake has been stale, which grows every scan.
+    #[must_use]
+    pub fn same_state(&self, other: &Self) -> bool {
+        let without_age = |health: &Self| {
+            let mut health = health.clone();
+            if let Self::Degraded {
+                reason:
+                    DegradedReason::HandshakeStale {
+                        seconds_since_last_handshake,
+                    }
+                    | DegradedReason::WireGuardPeerStale {
+                        seconds_since_last_handshake,
+                        ..
+                    },
+            } = &mut health
+            {
+                *seconds_since_last_handshake = 0;
+            }
+            health
+        };
+        without_age(self) == without_age(other)
+    }
+
     /// The health in plain words, as the CLI and the dashboard show it.
     #[must_use]
     pub fn describe(&self) -> String {
@@ -374,6 +399,7 @@ impl DegradedReason {
             ),
             Self::HighPacketLoss { loss_percent } => format!("{loss_percent:.1}% packet loss"),
             Self::HighLatency { latency_ms } => format!("{latency_ms}ms latency"),
+            Self::DnsNotApplied => "DNS not applied".into(),
         }
     }
 }

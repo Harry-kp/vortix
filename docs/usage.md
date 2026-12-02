@@ -10,7 +10,8 @@ Every command takes `-j`/`--json` (see [JSON and exit codes](#json-and-exit-code
 ## Root and the one-instance rule
 
 Tunnel, route, DNS and firewall changes need root, so the dashboard and every command that
-changes state need `sudo`. `list`, `show`, `status`, `info`, and `killswitch` and `autoconnect` without an argument,
+changes them need `sudo`; `import`, `rename` and `delete` only change your profiles and do not, except deleting a NetBird
+network once `/var/lib/vortix` exists, which also removes its device identity. `list`, `show`, `status`, `info`, and `killswitch` and `autoconnect` without an argument,
 work unprivileged; `status` without root says the state is unknown when it cannot see
 WireGuard, rather than reporting Disconnected.
 
@@ -26,10 +27,10 @@ with code 4 and "Another Vortix process is managing VPN state". Quit the dashboa
 |---|---|
 | `1`–`9` | Connect profile N from the list; on a connected profile, disconnect it |
 | `c` / `Enter` | Connect or disconnect the focused profile; on a connect in progress, cancel it |
-| `d` | Disconnect the focused tunnel, or cancel it if it is still connecting |
-| `D` | Sidebar focused: disconnect every tunnel (asks `y`/`n` when two or more are up). Elsewhere: disconnect |
+| `d` | In Profiles: disconnect the focused tunnel, or cancel it if it is still connecting. Elsewhere: disconnect the primary tunnel |
+| `D` | Sidebar focused: disconnect every tunnel (asks `y`/`n` when two or more are up). Elsewhere: disconnect the primary tunnel |
 | `r` | Sidebar focused: reconnect the focused profile, or connect it if it is down. Elsewhere: reconnect |
-| `y` | Copy the VPN IP through the terminal (works over SSH) |
+| `y` | Copy your current public IPv4 (the VPN's exit address while one is up) through the terminal (works over SSH) |
 | Mouse drag | Select any text on screen; releasing the button copies it through the terminal (works over SSH; needs a terminal with OSC 52 clipboard support, such as Ghostty, iTerm2, kitty or WezTerm) |
 | Click a link | Links are underlined; a click opens one in your browser (as you, never as root), or copies it where no browser opens, such as over SSH |
 | `i` | Add a VPN: a file, folder, link, or `netbird` ([NetBird networks](#netbird-networks)) |
@@ -39,7 +40,7 @@ with code 4 and "Another Vortix process is managing VPN state". Quit the dashboa
 | `z` | Zoom the focused panel |
 | `f` | Flip Details to the focused tunnel's routes and peers, or Security to why its verdict says that ([Flip side](#flip-side)); in the Logs panel, cycle the source |
 | `x` / `b` | Action menu / bulk actions |
-| `R` / `v` / `Del` | Rename / view config (a NetBird profile adds its client's settings from the server, private key masked) / delete the focused profile |
+| `R` / `v` / `Del` | Rename / view config (keys, passwords and inline OpenVPN secrets masked; a NetBird profile adds its client's settings from the server) / delete the focused profile |
 | `a` / `A` | Save / clear OpenVPN credentials |
 | `s` / `/` / `p` | Sort / search / switch theme |
 | `q` | Quit |
@@ -54,14 +55,15 @@ with code 4 and "Another Vortix process is managing VPN state". Quit the dashboa
 | `Split tunnel (10.200.0.0/24)`, `Split tunnel (multi)` | Carries only its own routes; everything else leaves as before |
 | `Split tunnel (…, yielded)` | A full tunnel whose default route a newer full tunnel took, seen briefly during a switch |
 | `Reconnecting via Primary` / `via Split tunnel` | Dropped unexpectedly; waiting for the next reconnect attempt |
+| `Stopped via Primary` / `via Split tunnel` | Dropped and no longer retrying (attempts ran out, or auto-reconnect is off). The headline and header read `Stopped — press r`, the sidebar shows `■`; `r` reconnects |
 
 `multi` means more than one route. The newest full tunnel is the primary.
 
 A WireGuard tunnel that is not the primary, while another tunnel is, shows
 `⚠ Fwmark hijack risk: add 'FwMark = 51820' to your WG config` until its profile has a `FwMark`
-line. Without one, the tunnel's own encrypted traffic to its server can be routed through the
-primary tunnel. Vortix only checks that the line exists, and reads the imported copy, so
-re-import the profile after editing it.
+line (other than `off`). Without one, the tunnel's own encrypted traffic to its server can be
+routed through the primary tunnel. Vortix reads the imported copy when the tunnel connects, so
+re-import the profile and reconnect after editing it.
 
 ### Security Guard
 
@@ -128,22 +130,29 @@ vortix import ./work.conf          # WireGuard .conf, OpenVPN .ovpn or .conf, Ne
 vortix import ./profiles/          # every supported file in a directory
 vortix import https://example.com/work.ovpn
 vortix import netbird https://nb.example.com   # a NetBird network (see NetBird networks)
-vortix list                        # --sort, --reverse, --protocol, --names-only
-vortix show work                   # parsed, secrets masked; --raw for the file
+vortix list                        # --sort name|protocol|last-used, --reverse, --protocol wireguard|openvpn|netbird, --names-only
+vortix show work                   # name, protocol, location and file; --raw prints the file, secrets included
 vortix rename work work-eu
 vortix delete work-eu --yes
 ```
 
+`delete` asks `[y/N]` without `--yes`; answering no exits with code 1. Under `--json` or `-q` it
+never prompts, so it refuses without `--yes` (error code `usage`, exit code 2).
+
 Import copies the profile into the config directory; later edits to the source file do not
-apply until you import it again. A WireGuard profile name becomes the interface name, so it must be 1–15 characters of
-letters, numbers, `_`, `.` or `-`. Profiles may hold up to 1024 routes. Profiles that run
+apply until you import it again. A profile is named after its file; a name may not start with
+`.`, start or end with a space, or contain `/`, `\`, `..` or a control character such as a line
+break. A WireGuard profile name becomes the interface name, so it must be 1–15 characters of
+letters, numbers, `_`, `.` or `-`. A name already taken gets `_1`, `_2`, … (a long WireGuard
+name is shortened to fit), and `vortix import <file>` says so. WireGuard profiles may hold up to 1024 routes; OpenVPN up to 256, counting routes the server pushes. Profiles that run
 commands (`PreUp`/`PostUp`/`PreDown`/`PostDown`, OpenVPN `up`/`down` and similar) are refused;
-use [hooks](configuration.md#hooks) instead.
+use [hooks](configuration.md#hooks) instead. An OpenVPN profile's `route-nopull` and
+`pull-filter` decide which pushed routes and DNS Vortix applies, as they do for `openvpn`.
 
 ### NetBird networks
 
 NetBird's `netbird` command must be installed (`brew install netbirdio/tap/netbird` on macOS;
-on Linux, NetBird's installer). Add a network from Add a VPN (`i`, or `sudo vortix import`):
+on Linux, NetBird's installer). Add a network from Add a VPN (`i`, or `vortix import`):
 
 | Type | Network |
 |---|---|
@@ -180,7 +189,7 @@ into `NetBird.app`). The app's own files are never changed.
 
 After that, `up`, `down`, `status`, the dashboard keys and hooks (`VORTIX_PROTOCOL=netbird`)
 work as for any profile. Vortix runs NetBird's own client with this network's identity in
-`/var/lib/vortix/netbird/`, separate from the app's, and deleting the profile removes it.
+`/var/lib/vortix/netbird/`, separate from the app's, and deleting the profile (with `sudo`) removes it.
 NetBird is a private network: with it alone the header reads `● MESH <name> 3/7` (peers up
 or idle, of all), and your public address stays your own. When the network uses an exit node (a peer that
 carries all internet traffic, chosen in NetBird's dashboard), Vortix shows NetBird as carrying
@@ -190,7 +199,8 @@ connected on top takes the internet over on Linux (on macOS this is not yet veri
 Security Guard shows the exit actually in use.
 NetBird sets up its own routes and DNS on `wt0` (macOS: `utun100`). One NetBird network can be
 up at a time. Connection Details shows how many peers are up (connected or idle); its back (focus Details with `F2`, press
-`f`) lists the networks it routes to (in use or not, and which is an exit node), then the peers. `status --json` adds them under
+`f`) lists the networks it routes to (in use or not, and which is an exit node), then the peers. When NetBird is the tunnel
+`status --json` describes in `network` (the primary, else the first), it adds them under
 `network.networks` (`name`, `range`, `selected`) and `network.peers` (`name`, `address`,
 `connected`, `idle`, `relayed`, `latency_ms`). Choosing networks and the exit node stays in NetBird's
 dashboard or `netbird networks select`.
@@ -204,9 +214,12 @@ sudo vortix down work              # no profile, or --all: every tunnel
 sudo vortix reconnect work         # no profile: every tunnel; nothing up: the last-used one
 ```
 
-`up` waits 22 s for WireGuard and 37 s for OpenVPN. `--timeout <seconds>` sets both the wait
-and the time the connect may take. A connect or reconnect that runs out of time is rolled
-back: nothing is left running. `down` on a tunnel Vortix did not start exits 4 and leaves it alone.
+`up` waits 22 s for WireGuard, 37 s for OpenVPN and 47 s for NetBird, and in a terminal keeps
+waiting while a NetBird sign-in is open. `--timeout <seconds>` (1–86400) sets both the
+wait and the time the connect may take. A connect or reconnect that runs out of time is rolled
+back: nothing is left running, and Ctrl-C (or `kill`) during the connect does the same. A
+dashboard that gets `kill` or loses its terminal (a dropped SSH session) quits as with `q`.
+`down` on a tunnel Vortix did not start exits 4 and leaves it alone.
 
 OpenVPN profiles that need a username and password connect from the CLI only with saved
 credentials: save them once in the dashboard (`a`). A one-time code (static challenge) is
@@ -215,6 +228,8 @@ asked for on the terminal.
 ### Several tunnels at once
 
 - The newest full tunnel owns the default route and DNS; split tunnels carry only their routes.
+  A full tunnel routes all traffic: `0.0.0.0/0`, or pieces that add up to it such as
+  `0.0.0.0/1, 128.0.0.0/1` (likewise for IPv6).
 - Connecting a tunnel that conflicts with a running one (both want all traffic, or both want
   the same networks) asks in the dashboard: `[Y] Switch` stops the old one, `[Esc] Cancel`
   keeps it. The CLI refuses with exit 4; `up --yes` switches.
@@ -250,8 +265,10 @@ fail, so run `sudo vortix autoconnect <new-name>` after a rename. Run
 ## Status
 
 ```bash
-vortix status                      # --brief, --watch, --interval <secs> (default 2)
+vortix status                      # --brief, --watch, --interval <secs> (default 2, 1 to 86400)
 ```
+
+`--watch` redraws one line in a terminal and prints a line per update into a pipe or file.
 
 ## Kill switch
 
@@ -267,10 +284,22 @@ sudo vortix killswitch vpn-only    # or off, block-on-drop
 sudo vortix release-killswitch     # emergency: remove Vortix's rules and set the mode to off
 ```
 
-The mode is saved and re-applied whenever Vortix next runs as root. A reboot clears the rules,
+The mode is saved and re-applied whenever Vortix next runs as root. A `block-on-drop` block
+still holds after Vortix quits and when it runs again, even after a reboot, until a tunnel connects, `vortix down`
+or a change of mode. A reboot clears the rules,
 so between boot and that first run nothing is blocked; [connecting at boot](#connecting-at-boot)
-shortens that gap to the time the network takes to come up. macOS uses a `pf` anchor of its own,
-Linux an `nftables` table.
+shortens that gap to the time the network takes to come up. macOS uses a `pf` anchor of its own
+and holds its own `pf` enable reference, so another app releasing its reference does not turn
+`pf` off; Linux uses an `nftables` table. While the rules block, Vortix reads them back every
+10 seconds and puts them back if other software removed or changed them, with one warning in
+the Event Log.
+
+While the rules block, the local network stays reachable only at private addresses (`10/8`,
+`172.16/12`, `192.168/16`, except those a split tunnel routes), DHCP only as broadcast, and
+DHCPv6 only to the all-DHCP-servers address (`ff02::1:2`), answered from link-local. On a
+network with public or CGNAT (`100.64/10`) addresses, such as some campus or carrier networks,
+the computer cannot renew its DHCP lease directly with the server; it renews by broadcast late
+in the lease instead.
 
 A NetBird network reaches its peers and relays at addresses nobody knows in advance, so the
 blocking modes let NetBird's own daemon out to any address, while it connects and while it is
@@ -304,15 +333,18 @@ vortix completions fish > ~/.config/fish/completions/vortix.fish
 No install channel installs completions yet, so run these after installing, and again after an
 upgrade that adds commands or flags.
 
-`update` works only for a copy in `~/.cargo/bin` (Cargo or the shell installer). For any other
-install it exits 1 and names the right way, such as `brew upgrade vortix`.
+`update` works only for a copy Cargo installed (`cargo install`). For any other install,
+including the shell installer, it exits 1 and names the right way, such as running the installer
+again, `brew upgrade vortix`, `npm install -g @harry-kp/vortix@latest` or the latest release's
+download page.
 
 ## JSON and exit codes
 
 `--json` gives a versioned envelope: `schema_version`, `ok`, `command`, then `data` on success
 (plus `next_actions` when there are any) or `error: {code, message, hint}` on failure.
 `status --watch --json` prints one object per line. `report` and `completions` always print
-plain text.
+plain text. Under `--json`, a mistyped command line gives error code `usage`.
+`list --json` and `show --json` give each profile's `profile_id`, which a rename keeps.
 
 In `status --json`, `data.connections` lists every tunnel, `data.primary` names the one the kernel
 sends internet traffic through (a full tunnel, or a NetBird network using an exit node; `null`
@@ -323,11 +355,12 @@ is connected, otherwise `null`.
 |---|---|
 | 0 | Success |
 | 1 | General error |
-| 2 | Needs root |
+| 2 | Needs root, a mistyped command line, or `delete` under `--json`/`-q` without `--yes` |
 | 3 | Profile not found |
-| 4 | State conflict (a conflicting tunnel, another Vortix running, a tunnel Vortix did not start, a second NetBird network or the NetBird app's own service) |
+| 4 | State conflict (a conflicting tunnel, another Vortix running, a tunnel Vortix did not start, a second NetBird network or the NetBird app's own service, a profile name already taken, or renaming or deleting a connected profile) |
 | 5 | Missing dependency (WireGuard tools, `openvpn`, `netbird`, or on Linux `resolvconf`/`systemd-resolved`) |
 | 6 | Timeout |
+| 141 | The output pipe closed early (`vortix report \| head`); nothing more is printed |
 
 See [Configuration](configuration.md) for files and settings, and
 [Troubleshooting](troubleshooting.md) when something fails.

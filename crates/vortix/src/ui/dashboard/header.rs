@@ -245,15 +245,15 @@ fn render_unmanaged_line(app: &App, ks_indicator: Span<'static>) -> Line<'static
     ])
 }
 
-/// Session uptime as `▲Nd HH:MM:SS`, dropping the units it doesn't need.
-fn format_uptime(elapsed: u64) -> String {
+/// A duration as `Nd HH:MM:SS`, dropping the units it doesn't need.
+fn format_duration(elapsed: u64) -> String {
     let (h, m, s) = (elapsed / 3600, (elapsed % 3600) / 60, elapsed % 60);
     if elapsed >= 86400 {
-        format!("▲{}d {:02}:{:02}:{:02}", elapsed / 86400, h % 24, m, s)
+        format!("{}d {:02}:{:02}:{:02}", elapsed / 86400, h % 24, m, s)
     } else if elapsed >= 3600 {
-        format!("▲{h:02}:{m:02}:{s:02}")
+        format!("{h:02}:{m:02}:{s:02}")
     } else {
-        format!("▲{:02}:{s:02}", elapsed / 60)
+        format!("{:02}:{s:02}", elapsed / 60)
     }
 }
 
@@ -276,7 +276,10 @@ fn connected_line(
         profile_name
     };
 
-    let uptime = format_uptime(primary_snap.since.elapsed().map_or(0, |d| d.as_secs()));
+    let uptime = format!(
+        "▲{}",
+        format_duration(primary_snap.since.elapsed().map_or(0, |d| d.as_secs()))
+    );
 
     let quality_indicator = match QualityLevel::from_metrics(
         app.runtime.latency_ms,
@@ -285,26 +288,12 @@ fn connected_line(
     ) {
         QualityLevel::Unknown => ("─────", theme::current().text_secondary),
         QualityLevel::Poor => ("●●○○○", theme::current().error),
-        QualityLevel::Fair => ("●●●○○", theme::current().yellow),
+        QualityLevel::Fair => ("●●●○○", theme::current().warning),
         QualityLevel::Excellent => ("●●●●●", theme::current().success),
     };
 
-    let proto_tag = app
-        .runtime
-        .profiles
-        .iter()
-        .find(|p| p.name == profile_name)
-        .map_or("", |p| match p.protocol {
-            crate::profile::ProtocolKind::WireGuard => "WG",
-            crate::profile::ProtocolKind::OpenVpn => "OVPN",
-            crate::profile::ProtocolKind::Mesh(driver) => driver.short(),
-        });
-
-    let proto_suffix = if proto_tag.is_empty() {
-        ")".to_string()
-    } else {
-        format!("/{proto_tag})")
-    };
+    // From the tunnel: the name may already be shortened.
+    let proto_suffix = format!("/{})", primary_snap.protocol.short());
 
     let mut header_spans = vec![
         Span::styled(
@@ -313,8 +302,9 @@ fn connected_line(
                 .fg(theme::current().success)
                 .add_modifier(Modifier::BOLD),
         ),
+        Span::styled(" (", Style::default().fg(theme::current().text_secondary)),
         Span::styled(
-            format!(" ({profile_name}"),
+            profile_name,
             Style::default().fg(theme::current().text_secondary),
         ),
         Span::styled(
@@ -368,9 +358,35 @@ fn connected_line(
             ),
         ]);
     }
-    header_spans.extend_from_slice(&[helpers::divider(), ks_indicator]);
+    with_kill_switch(header_spans, 7, ks_indicator, area_width)
+}
 
-    Line::from(header_spans)
+/// `spans` then the kill-switch indicator, which must never be cut: spans
+/// after the first `keep` are dropped from the end, then the name (always
+/// `spans[2]`) is shortened, until the line fits `width`.
+fn with_kill_switch(
+    mut spans: Vec<Span<'static>>,
+    keep: usize,
+    ks_indicator: Span<'static>,
+    width: u16,
+) -> Line<'static> {
+    let budget =
+        usize::from(width).saturating_sub(helpers::divider().width() + ks_indicator.width());
+    let used = |spans: &[Span]| spans.iter().map(Span::width).sum::<usize>();
+    while used(&spans) > budget && spans.len() > keep {
+        spans.pop();
+    }
+    while spans.len() > keep && matches!(&*spans[spans.len() - 1].content, " │ " | " @ ") {
+        spans.pop();
+    }
+    let over = used(&spans).saturating_sub(budget);
+    if over > 0 {
+        let name = spans[2].content.to_string();
+        spans[2].content =
+            crate::ui::helpers::truncate_to_width(&name, name.width().saturating_sub(over)).into();
+    }
+    spans.extend([helpers::divider(), ks_indicator]);
+    Line::from(spans)
 }
 
 fn render_primary_line(
@@ -383,11 +399,10 @@ fn render_primary_line(
         Phase::Starting | Phase::Stopping | Phase::Waiting { .. } => {
             let profile_name = app.profile_display_name(&primary_snap.profile_id);
             let elapsed = primary_snap.since.elapsed().map_or(0, |d| d.as_secs());
-            let spinner_frames = ['◐', '◓', '◑', '◒'];
-            #[allow(clippy::cast_possible_truncation)]
-            let spinner = spinner_frames[(elapsed as usize) % spinner_frames.len()];
+            let (sigil, _) = strip_badge(primary_snap);
             let action = match primary_snap.phase {
                 Phase::Stopping => "DISCONNECTING",
+                Phase::Waiting { retry_at: None } => "STOPPED — press r",
                 Phase::Waiting { .. } => "RECONNECTING",
                 Phase::Starting
                     if app
@@ -403,24 +418,27 @@ fn render_primary_line(
                 }
                 _ => "CONNECTING",
             };
-            Line::from(vec![
+            let muted = Style::default().fg(theme::current().text_secondary);
+            let spans = vec![
                 Span::styled(
-                    format!("{spinner} {action}"),
+                    format!("{sigil} {action}"),
                     Style::default()
                         .fg(theme::current().warning)
                         .add_modifier(Modifier::BOLD),
                 ),
+                Span::styled(" (", muted),
+                Span::styled(profile_name, muted),
+                Span::styled(")", muted),
                 Span::styled(
-                    format!(" ({profile_name})"),
-                    Style::default().fg(theme::current().text_secondary),
-                ),
-                Span::styled(
-                    format!(" {elapsed}s"),
+                    if elapsed < 60 {
+                        format!(" {elapsed}s")
+                    } else {
+                        format!(" {}", format_duration(elapsed))
+                    },
                     Style::default().fg(theme::current().accent_secondary),
                 ),
-                helpers::divider(),
-                ks_indicator,
-            ])
+            ];
+            with_kill_switch(spans, 4, ks_indicator, area_width)
         }
         Phase::AwaitingCredentials => Line::from(vec![
             Span::styled(
@@ -438,14 +456,13 @@ fn render_primary_line(
 
 /// Per-phase badge char + colour used in the tunnels strip. Mirrors the
 /// sidebar's badge mapping so cross-surface signal stays consistent.
-fn strip_badge(phase: Phase) -> (&'static str, Color) {
-    match phase {
-        Phase::Up => ("●", theme::current().success),
-        Phase::Starting => ("…", theme::current().warning),
-        Phase::Waiting { .. } => ("↻", theme::current().warning),
-        Phase::Stopping => ("⏻", theme::current().warning),
-        Phase::AwaitingCredentials => ("?", theme::current().warning),
-    }
+/// The sidebar's sigil for this tunnel, so both show one state the same way.
+fn strip_badge(tunnel: &TunnelView) -> (&'static str, Color) {
+    let sigil = crate::ui::sigils::sigil(super::sidebar::status_sigil_id(
+        tunnel,
+        Some(tunnel.protocol),
+    ));
+    (sigil.glyph, sigil.color())
 }
 
 /// Compute the rendered display width (in terminal cells) of a `Line`.
@@ -490,7 +507,7 @@ fn append_tunnels_strip(
     let visible: Vec<(&TunnelView, &'static str, Color)> = ordered
         .iter()
         .map(|s| {
-            let (glyph, color) = strip_badge(s.phase);
+            let (glyph, color) = strip_badge(s);
             (*s, glyph, color)
         })
         .collect();
@@ -506,8 +523,7 @@ fn append_tunnels_strip(
         return line;
     }
 
-    let separator = " │ ";
-    let sep_w = separator.width();
+    let sep_w = STRIP_DIVIDER.width();
 
     // ── Tier 1: full names.
     let full_inner = build_strip_inner(&visible, app);
@@ -692,8 +708,12 @@ fn build_dotrow(
 }
 
 /// Push the assembled strip spans onto the trailing edge of the header line.
+/// The strip follows the kill-switch indicator, which already ends in a space.
+const STRIP_DIVIDER: &str = "│ ";
+
 fn push_strip(line: &mut Line<'static>, with_label: bool, inner: &[Span<'static>]) {
-    line.spans.push(helpers::divider_padded());
+    line.spans
+        .push(Span::styled(STRIP_DIVIDER, helpers::divider().style));
     if with_label {
         line.spans.push(Span::styled(
             "Tunnels: ",
@@ -866,6 +886,83 @@ mod tests {
         let out = render_to_string(&app, 80, 1);
         assert!(out.contains("CONNECTED"), "{out}");
         assert!(out.contains("KS:Off"), "{out}");
+    }
+
+    /// The kill switch stays whole at the smallest supported width, after a
+    /// day of uptime, and while a long-named tunnel connects.
+    #[test]
+    fn the_kill_switch_is_never_cut_from_the_header() {
+        let mut app = App::new_test();
+        app.runtime.public_ip = "203.113.255.254".into();
+        let snapshot = std::sync::Arc::make_mut(&mut app.control_snapshot);
+        snapshot.kill_switch = crate::control::killswitch::KillSwitchMode::AlwaysOn;
+        snapshot.kill_switch_state = crate::control::killswitch::KillSwitchState::Blocking;
+        let mut view = up_view("work-vpn-01");
+        view.since = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 86_400);
+        app.set_tunnels_for_test(vec![view], Some(ProfileId::new("work-vpn-01")));
+        for width in [60, 70, 80, 84, 100] {
+            let out = render_to_string(&app, width, 1);
+            assert!(out.contains("KS:VPN-only"), "{width}: {out}");
+            assert!(out.contains("203.113.255.254"), "{width}: {out}");
+        }
+
+        let mut view = up_view("us-east-corporate-gateway-with-a-very-long-profile-name");
+        view.phase = Phase::Starting;
+        app.set_tunnels_for_test(vec![view], None);
+        let out = render_to_string(&app, 80, 1);
+        assert!(out.contains("KS:VPN-only"), "{out}");
+        assert!(out.contains("us-east"), "{out}");
+    }
+
+    /// A reconnect that waits for hours reads as a duration, not "10800s".
+    #[test]
+    fn a_long_wait_reads_as_a_duration() {
+        let mut app = App::new_test();
+        let mut view = up_view("work");
+        view.phase = Phase::Waiting { retry_at: None };
+        view.since = std::time::SystemTime::now() - std::time::Duration::from_secs(3 * 3600 + 5);
+        app.set_tunnels_for_test(vec![view], Some(ProfileId::new("work")));
+        let out = render_to_string(&app, 80, 1);
+        assert!(out.contains(" 03:00:0"), "{out}");
+        assert!(!out.contains("s │"), "{out}");
+    }
+
+    /// A tunnel between states shows the sidebar's sigil for that state, not
+    /// a spinner frame that the Sigils help reads as another state.
+    #[test]
+    fn a_transition_shows_its_sidebar_sigil() {
+        for (phase, expected) in [
+            (Phase::Waiting { retry_at: None }, "■ STOPPED — press r"),
+            (
+                Phase::Waiting {
+                    retry_at: Some(std::time::Instant::now()),
+                },
+                "↻ RECONNECTING",
+            ),
+            (Phase::Stopping, "◑ DISCONNECTING"),
+            (Phase::Starting, "◐ CONNECTING"),
+        ] {
+            let mut app = App::new_test();
+            let mut view = up_view("work");
+            view.phase = phase;
+            view.since = std::time::SystemTime::now() - std::time::Duration::from_secs(2);
+            app.set_tunnels_for_test(vec![view], Some(ProfileId::new("work")));
+            let out = render_to_string(&app, 80, 1);
+            assert!(out.starts_with(expected), "{out}");
+        }
+    }
+
+    /// The tunnels strip follows the kill switch with one space, like every
+    /// other divider in the header.
+    #[test]
+    fn the_tunnels_strip_is_divided_like_the_rest_of_the_header() {
+        let mut app = App::new_test();
+        app.set_tunnels_for_test(
+            vec![up_view("corp"), up_view("lab")],
+            Some(ProfileId::new("corp")),
+        );
+        let out = render_to_string(&app, 120, 1);
+        assert!(out.contains("KS:Off │ Tunnels: ["), "{out}");
     }
 
     #[test]
@@ -1084,7 +1181,7 @@ mod tests {
         let visible: Vec<_> = snaps
             .iter()
             .map(|s| {
-                let (g, c) = strip_badge(s.phase);
+                let (g, c) = strip_badge(s);
                 (s, g, c)
             })
             .collect();
@@ -1102,7 +1199,7 @@ mod tests {
         let visible: Vec<_> = snaps
             .iter()
             .map(|s| {
-                let (g, c) = strip_badge(s.phase);
+                let (g, c) = strip_badge(s);
                 (s, g, c)
             })
             .collect();
@@ -1124,7 +1221,7 @@ mod tests {
         let visible: Vec<_> = snaps
             .iter()
             .map(|s| {
-                let (g, c) = strip_badge(s.phase);
+                let (g, c) = strip_badge(s);
                 (s, g, c)
             })
             .collect();

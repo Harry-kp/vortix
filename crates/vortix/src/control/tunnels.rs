@@ -69,7 +69,8 @@ impl Live {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StartError {
-    AuthFailed,
+    /// The server refused the credentials; the adapter's reason, if any.
+    AuthFailed(String),
     Handshake(String),
     Timeout,
     Failed(String),
@@ -78,7 +79,10 @@ pub enum StartError {
 impl std::fmt::Display for StartError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::AuthFailed => f.write_str("the server rejected the credentials"),
+            Self::AuthFailed(detail) if detail.is_empty() => {
+                f.write_str("the server rejected the credentials")
+            }
+            Self::AuthFailed(detail) => write!(f, "the server rejected the credentials: {detail}"),
             Self::Handshake(detail) => write!(f, "no handshake from the server: {detail}"),
             Self::Timeout => f.write_str("the tunnel did not come up in time"),
             Self::Failed(detail) => f.write_str(detail),
@@ -86,15 +90,12 @@ impl std::fmt::Display for StartError {
     }
 }
 
-fn classify(error: &str) -> StartError {
-    if error.starts_with("authentication failed") || error.contains("AUTH_FAILED") {
-        StartError::AuthFailed
-    } else if error.to_ascii_lowercase().contains("handshake") {
-        StartError::Handshake(error.to_owned())
-    } else if error.contains("timed out") || error.contains("expired") {
-        StartError::Timeout
-    } else {
-        StartError::Failed(error.to_owned())
+fn classify(error: TunnelError) -> StartError {
+    match error {
+        TunnelError::AuthFailed(detail) => StartError::AuthFailed(detail),
+        TunnelError::HandshakeFailed(detail) => StartError::Handshake(detail),
+        TunnelError::Timeout(_) => StartError::Timeout,
+        other => StartError::Failed(other.to_string()),
     }
 }
 
@@ -118,21 +119,78 @@ pub fn start(
     if let Some(message) = crate::platform::missing_tools_message(profile.protocol, &missing) {
         return Err(StartError::Failed(message));
     }
+    let wireguard = profile.protocol == ProtocolKind::WireGuard;
+    if wireguard {
+        ownership
+            .mark_starting(&profile.id, std::process::id())
+            .map_err(|error| {
+                StartError::Failed(format!(
+                    "WireGuard ownership could not be recorded: {error}"
+                ))
+            })?;
+    }
     let mut kind =
         TunnelKind::new(profile.protocol, settings).for_start(generation, context, credentials);
+    // The marker stays only while an interface may be left behind.
+    let settled = |gone: bool| {
+        if wireguard && gone {
+            ownership.clear_starting(&profile.id);
+        }
+    };
     let Ok(result) = panic::catch_unwind(AssertUnwindSafe(|| kind.up(profile))) else {
-        let _ = kind.compensate_inflight();
+        settled(kind.compensate_inflight().is_ok());
         return Err(StartError::Failed("the protocol adapter panicked".into()));
     };
-    let mut handle = result.map_err(|error| classify(&error.to_string()))?;
-    if handle.kind == TunnelKindTag::WireGuard {
-        if let Err(error) = record_wireguard(settings, ownership, profile, generation, &mut handle)
-        {
-            let _ = kind.down(&handle);
-            return Err(StartError::Failed(error));
-        }
+    let mut handle = result.map_err(|error| {
+        settled(!matches!(error, TunnelError::OutcomeUnknown(_)));
+        classify(error)
+    })?;
+    if wireguard {
+        let recorded = record_wireguard(settings, ownership, profile, generation, &mut handle);
+        settled(recorded.is_ok() || kind.down(&handle).is_ok());
+        recorded.map_err(StartError::Failed)?;
     }
     Ok(Live { kind, handle })
+}
+
+/// Remove the `WireGuard` interface a run killed mid-connect left for
+/// `profile`. True once it is gone, so the profile connects normally.
+#[must_use]
+pub fn reclaim(
+    settings: &Settings,
+    ownership: &TunnelOwnershipStore,
+    profile: &Profile,
+    session: &ActiveSession,
+) -> bool {
+    if profile.protocol != ProtocolKind::WireGuard || !ownership.left_by_dead_run(&profile.id) {
+        return false;
+    }
+    let handle = TunnelHandle {
+        profile_id: profile.id.clone(),
+        display_name: profile.display_name.clone(),
+        interface_name: session.details.interface.clone(),
+        pid: None,
+        started_at: std::time::SystemTime::now(),
+        kind: TunnelKindTag::WireGuard,
+        generation: 0,
+        handshake: None,
+        probe_receipts: Vec::new(),
+        process_ownership: None,
+        teardown_config: Some(crate::tunnel::TunnelTeardownConfig {
+            path: profile.config_path.clone(),
+            managed: false,
+            wg_quick_interface: None,
+        }),
+        dns_request: DnsRequest::default(),
+        openvpn_routes: None,
+    };
+    let gone = TunnelKind::new(ProtocolKind::WireGuard, settings)
+        .down(&handle)
+        .is_ok();
+    if gone {
+        ownership.clear_starting(&profile.id);
+    }
+    gone
 }
 
 /// Take a tunnel down and forget its ownership records.
@@ -146,6 +204,7 @@ pub fn stop(
     let wireguard = handle.kind == TunnelKindTag::WireGuard;
     kind.down(&handle).map_err(|error| error.to_string())?;
     if wireguard {
+        ownership.clear_starting(&profile_id);
         let _ = ownership.remove_after_confirmed_absence(&profile_id, &[]);
         let _ = crate::wireguard::receipt::remove_after_confirmed_absence(
             &settings.config_dir,
@@ -171,14 +230,21 @@ pub fn adopt(
             let Ok(owned) = ownership.validate_wireguard(profile, session) else {
                 return Ok(None);
             };
+            // Kernel WireGuard leaves no runtime file to date it; the receipt does.
+            let started_at = session
+                .started_at
+                .or_else(|| {
+                    crate::wireguard::receipt::load(&settings.config_dir, &profile.id)
+                        .filter(|receipt| receipt.generation == owned.tunnel_generation)
+                        .map(|receipt| receipt.connected_at)
+                })
+                .unwrap_or_else(std::time::SystemTime::now);
             let handle = TunnelHandle {
                 profile_id: profile.id.clone(),
                 display_name: profile.display_name.clone(),
                 interface_name: owned.interface_name,
                 pid: None,
-                started_at: session
-                    .started_at
-                    .unwrap_or_else(std::time::SystemTime::now),
+                started_at,
                 kind: TunnelKindTag::WireGuard,
                 generation: owned.tunnel_generation,
                 handshake: Some(owned.handshake),
@@ -199,7 +265,7 @@ pub fn adopt(
             };
             let kind = TunnelKind::new(ProtocolKind::OpenVpn, settings);
             let TunnelKind::OpenVpn(openvpn) = &kind else {
-                return Err("OpenVPN adoption built the wrong adapter".into());
+                return Err("reattaching OpenVPN built the wrong adapter".into());
             };
             let evidence = openvpn
                 .requested_runtime_evidence(profile)
@@ -229,7 +295,7 @@ pub fn adopt(
             Ok(Some(Live { kind, handle }))
         }
         ProtocolKind::Mesh(_) => {
-            let Some(custody) = crate::mesh::running_owner(&profile.id) else {
+            let Some(custody) = crate::process::custodian::running(&profile.id) else {
                 return Ok(None);
             };
             let handle = TunnelHandle {
@@ -267,7 +333,7 @@ fn record_wireguard(
     let handshake = handle
         .handshake
         .clone()
-        .ok_or("WireGuard came up without handshake evidence")?;
+        .ok_or("WireGuard came up without a handshake")?;
     let teardown = handle
         .teardown_config
         .clone()
@@ -296,7 +362,7 @@ fn record_wireguard(
         handle.probe_receipts.clone(),
     )
     .map(|_| ())
-    .map_err(|error| format!("WireGuard receipt could not be recorded: {error}"))
+    .map_err(|error| format!("WireGuard connection record could not be saved: {error}"))
 }
 
 fn route_claims(evidence: &OpenVpnRouteEvidence) -> BTreeSet<Cidr> {
@@ -447,12 +513,12 @@ pub(crate) fn openvpn_owner(
     session: &crate::control::scanner::ActiveSession,
 ) -> Result<Option<OpenVpnOwner>, String> {
     let Some(custody) = crate::process::custodian::load_handshake(profile_id)
-        .map_err(|error| format!("OpenVPN ownership receipt rejected: {error}"))?
+        .map_err(|error| format!("OpenVPN ownership record rejected: {error}"))?
     else {
         return Ok(None);
     };
     let alive = crate::process::custodian::remote_status(&custody.identity)
-        .map_err(|error| format!("OpenVPN custodian status failed: {error}"))?;
+        .map_err(|error| format!("OpenVPN process status failed: {error}"))?;
     if !alive {
         return Ok(None);
     }
@@ -463,12 +529,29 @@ pub(crate) fn openvpn_owner(
     if !crate::process::custodian::contains_protocol_pid(&custody, scanner_pid)
         .map_err(|error| format!("OpenVPN process-group ownership check failed: {error}"))?
     {
-        return Err(
-            "OpenVPN scanner PID is not contained by the authenticated custodian group".into(),
-        );
+        return Err("the running OpenVPN process is not one Vortix started".into());
     }
     Ok(Some(OpenVpnOwner {
         custody,
         protocol_pid: scanner_pid,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_start_failure_keeps_the_adapters_message() {
+        let no_sign_in = "this NetBird server has no sign-in page: ask its admin for a setup key";
+        assert!(classify(TunnelError::AuthFailed(no_sign_in.into()))
+            .to_string()
+            .ends_with(no_sign_in));
+        let timeout =
+            "the NetBird server nb.corp.example:443 timed out after 35s: check its address";
+        assert_eq!(
+            classify(TunnelError::Other(timeout.into())),
+            StartError::Failed(timeout.into())
+        );
+    }
 }

@@ -30,6 +30,22 @@ pub struct ActiveSession {
     pub networks_unread: bool,
 }
 
+impl ActiveSession {
+    /// The servers its `WireGuard` peers actually talk to. A hostname in the
+    /// profile can resolve elsewhere in a later process.
+    pub fn peer_servers(&self) -> impl Iterator<Item = std::net::IpAddr> + '_ {
+        self.wireguard_peers.iter().filter_map(|peer| {
+            Some(
+                peer.endpoint
+                    .as_deref()?
+                    .parse::<std::net::SocketAddr>()
+                    .ok()?
+                    .ip(),
+            )
+        })
+    }
+}
+
 /// Combined result of a scanner sweep: active VPN sessions plus the
 /// kernel default-route interface (probed in the same background
 /// thread so the main thread doesn't pay the `route get default` cost).
@@ -86,10 +102,14 @@ pub fn scan_active_profiles(profiles: &[VpnProfile]) -> (Vec<ActiveSession>, boo
     // One protocol-owned, bounded `wg show all dump` replaces one subprocess
     // per WireGuard profile. Interface resolution remains platform-owned; the
     // exact resolved interface selects its typed status from this snapshot.
-    let (wireguard_statuses, wireguard_observation_complete) = if profiles
-        .iter()
-        .any(|profile| matches!(profile.protocol, ProtocolKind::WireGuard))
-    {
+    // A profile whose interface does not resolve cannot be detected, so with
+    // none resolving there is nothing to ask `wg`. Without root the runtime
+    // files may be unreadable, so `wg` still decides there.
+    let (wireguard_statuses, wireguard_observation_complete) = if profiles.iter().any(|profile| {
+        matches!(profile.protocol, ProtocolKind::WireGuard)
+            && (!crate::platform::is_root()
+                || crate::platform::Interface::resolve_wireguard_interface(&profile.name).is_some())
+    }) {
         match crate::wireguard::WgTunnel::observe_all_interfaces() {
             Ok(statuses) => (statuses, true),
             // An absent `wg` is not an ambiguous observation. Vortix brings
@@ -112,14 +132,15 @@ pub fn scan_active_profiles(profiles: &[VpnProfile]) -> (Vec<ActiveSession>, boo
     };
 
     // 1. Batch lookup for OpenVPN
-    let (openvpn_pids, openvpn_observation_complete) = if profiles
+    let (openvpn_processes, openvpn_observation_complete) = if profiles
         .iter()
         .any(|profile| matches!(profile.protocol, ProtocolKind::OpenVpn))
     {
-        get_all_openvpn_pids().map_or_else(|| (Vec::new(), false), |pids| (pids, true))
+        get_all_openvpn_processes().map_or_else(|| (Vec::new(), false), |found| (found, true))
     } else {
         (Vec::new(), true)
     };
+    let tun_devices = std::cell::OnceCell::new();
     for profile in profiles {
         let session_info = match profile.protocol {
             ProtocolKind::WireGuard => check_wireguard_by_name(&profile.name, &wireguard_statuses),
@@ -128,17 +149,22 @@ pub fn scan_active_profiles(profiles: &[VpnProfile]) -> (Vec<ActiveSession>, boo
                 let path_str = profile.config_path.to_str().unwrap_or("");
                 // Match either the exact source config argument or Vortix's
                 // exact generation-bound private config name.
-                openvpn_pids
+                openvpn_processes
                     .iter()
-                    .find(|(path, _)| {
-                        openvpn_config_matches_profile(path, path_str, profile.id.as_str())
+                    .find(|process| {
+                        openvpn_config_matches_profile(
+                            &process.config,
+                            path_str,
+                            profile.id.as_str(),
+                        )
                     })
-                    .and_then(|(_, pid)| {
-                        check_openvpn_by_pid(
-                            *pid,
+                    .and_then(|process| {
+                        check_openvpn_process(
+                            process,
                             &profile.config_path,
                             profile.id.as_str(),
                             &profile.name,
+                            tun_devices.get_or_init(crate::platform::tun_addresses),
                         )
                     })
             }
@@ -239,31 +265,53 @@ fn shell_words(command: &str) -> Vec<String> {
     words
 }
 
-fn get_all_openvpn_pids() -> Option<Vec<(PathBuf, u32)>> {
-    let mut processes = Vec::new();
-    // Use ps -ax -o pid,args to get PID and full command line
-    let output = cmd_output("ps", &["-ax", "-o", "pid,command"])?;
+/// A running `openvpn` with a `--config`, as one `ps` listing shows it.
+#[derive(Debug, PartialEq, Eq)]
+struct OpenVpnProcess {
+    config: PathBuf,
+    pid: u32,
+    started_at: Option<SystemTime>,
+    command: String,
+}
+
+fn get_all_openvpn_processes() -> Option<Vec<OpenVpnProcess>> {
+    let output = cmd_output("ps", &["-ax", "-o", "pid,etime,command"])?;
     if !output.success() {
         return None;
     }
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    Some(parse_openvpn_processes(
+        &String::from_utf8_lossy(&output.stdout),
+        SystemTime::now(),
+    ))
+}
+
+/// Every `openvpn` with a `--config` in `ps -ax -o pid,etime,command` output.
+fn parse_openvpn_processes(stdout: &str, now: SystemTime) -> Vec<OpenVpnProcess> {
+    let mut processes = Vec::new();
     for line in stdout.lines().skip(1) {
-        // Skip header
-        let line = line.trim();
-        // Parse each process command once; profile matching below stays
-        // allocation-free even with many profiles and processes.
-        let mut fields = line.splitn(2, char::is_whitespace);
-        let Some(pid) = fields.next().and_then(|value| value.parse::<u32>().ok()) else {
+        // The command keeps its own spacing: it can hold a quoted path.
+        let Some((pid, rest)) = line.trim_start().split_once(char::is_whitespace) else {
             continue;
         };
-        let command = fields.next().map(str::trim).unwrap_or_default();
-        if command.contains("openvpn") {
-            if let Some(config) = openvpn_config_argument(command) {
-                processes.push((PathBuf::from(config), pid));
-            }
+        let Some((etime, command)) = rest.trim_start().split_once(char::is_whitespace) else {
+            continue;
+        };
+        let (Ok(pid), command) = (pid.parse::<u32>(), command.trim()) else {
+            continue;
+        };
+        if !command.contains("openvpn") {
+            continue;
+        }
+        if let Some(config) = openvpn_config_argument(command) {
+            processes.push(OpenVpnProcess {
+                config: PathBuf::from(config),
+                pid,
+                started_at: parse_ps_etime(etime).and_then(|elapsed| now.checked_sub(elapsed)),
+                command: command.to_owned(),
+            });
         }
     }
-    Some(processes)
+    processes
 }
 
 /// Checks if a `WireGuard` interface exists and returns session details.
@@ -289,23 +337,15 @@ fn check_wireguard_by_name(
         ..Default::default()
     };
 
-    // 1. Attempt to find PID (wireguard-go or similar)
+    // The runtime file's age needs no subprocess; `ps` only where none exists.
+    session.started_at = crate::platform::wireguard_started_at(name);
     if let Some(pid) = crate::platform::Interface::get_wireguard_pid(&interface_name) {
         session.details.pid = Some(pid);
-
-        // Primary method: Get start time from process (works cross-platform)
-        if let Some(output) = cmd_output("ps", &["-p", &pid.to_string(), "-o", "etime="]) {
-            let etime = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            if !etime.is_empty() {
-                if let Some(duration) = parse_ps_etime(&etime) {
-                    session.started_at = SystemTime::now().checked_sub(duration);
-                }
-            }
+        if session.started_at.is_none() {
+            session.started_at = cmd_output("ps", &["-p", &pid.to_string(), "-o", "etime="])
+                .and_then(|output| parse_ps_etime(&String::from_utf8_lossy(&output.stdout)))
+                .and_then(|elapsed| SystemTime::now().checked_sub(elapsed));
         }
-    }
-
-    if session.started_at.is_none() {
-        session.started_at = crate::platform::wireguard_started_at(name);
     }
 
     // Log if we couldn't determine start time
@@ -377,30 +417,22 @@ fn check_wireguard_by_name(
 /// - Internal IP from the tun/tap interface
 /// - MTU from the interface
 /// - Remote endpoint from process args or config file
-fn check_openvpn_by_pid(
-    pid: u32,
+fn check_openvpn_process(
+    process: &OpenVpnProcess,
     config_path: &Path,
     profile_id: &str,
     display_name: &str,
+    tun_devices: &[(String, String, String)],
 ) -> Option<ActiveSession> {
+    let pid = process.pid;
     let mut session = ActiveSession {
+        started_at: process.started_at,
         details: crate::tunnel::DetailedConnectionInfo {
             pid: Some(pid),
             ..Default::default()
         },
         ..Default::default()
     };
-
-    // Get process elapsed time using ps etime format: [[dd-]hh:]mm:ss
-    if let Some(output) = cmd_output("ps", &["-p", &pid.to_string(), "-o", "etime="]) {
-        let etime = String::from_utf8_lossy(&output.stdout);
-        let etime = etime.trim();
-        if !etime.is_empty() {
-            if let Some(duration) = parse_ps_etime(etime) {
-                session.started_at = SystemTime::now().checked_sub(duration);
-            }
-        }
-    }
 
     // 2. Find OpenVPN tun/tap interface
     let mut detected_iface = String::new();
@@ -441,11 +473,9 @@ fn check_openvpn_by_pid(
     if let Ok(config_dir) = crate::config::get_config_dir() {
         let run_dir = config_dir.join(crate::constants::OPENVPN_RUN_DIR);
         let log_path = crate::openvpn::runtime_log_path(&run_dir, profile_id, display_name);
-        if let Ok(log_text) = std::fs::read_to_string(&log_path) {
-            if let Some(iface) = crate::openvpn::tunnel::parse_kernel_interface(&log_text) {
-                detected_iface = iface;
-                iface_authoritative = true;
-            }
+        if let Some(iface) = crate::openvpn::tunnel::log_kernel_interface(&log_path) {
+            detected_iface = iface;
+            iface_authoritative = true;
         }
     }
 
@@ -455,20 +485,7 @@ fn check_openvpn_by_pid(
             iface_authoritative = true;
         }
     }
-    // The device list covers every tun on the host, not this process's: it
-    // fills in the known device's address, and otherwise is only a guess.
-    let candidates = crate::platform::tun_addresses()
-        .into_iter()
-        .filter(|(iface, _, _)| !crate::wireguard::WgTunnel::interface_exists(iface))
-        .collect::<Vec<_>>();
-    let chosen = if detected_iface.is_empty() {
-        candidates.first()
-    } else {
-        candidates
-            .iter()
-            .find(|(iface, _, _)| *iface == detected_iface)
-    };
-    if let Some((iface, mtu, internal_ip)) = chosen {
+    if let Some((iface, mtu, internal_ip)) = tun_device(tun_devices, &detected_iface) {
         detected_iface.clone_from(iface);
         session.details.interface.clone_from(iface);
         session.details.mtu.clone_from(mtu);
@@ -497,23 +514,18 @@ fn check_openvpn_by_pid(
     }
 
     // Try to get remote server from process arguments first
-    if let Some(output) = cmd_output("ps", &["-p", &pid.to_string(), "-o", "args="]) {
-        let args = String::from_utf8_lossy(&output.stdout);
-        if let Some(remote_idx) = args.find("--remote") {
-            let rest = args.get(remote_idx + "--remote ".len()..).unwrap_or("");
-            let parts: Vec<&str> = rest.split_whitespace().collect();
-            if !parts.is_empty() {
-                let host = parts[0];
-                let port = parts.get(1).unwrap_or(&"1194");
-                session.details.endpoint = format!("{host}:{port}");
-            }
+    let args = &process.command;
+    if let Some(remote_idx) = args.find("--remote") {
+        let rest = args.get(remote_idx + "--remote ".len()..).unwrap_or("");
+        let parts: Vec<&str> = rest.split_whitespace().collect();
+        if !parts.is_empty() {
+            let host = parts[0];
+            let port = parts.get(1).unwrap_or(&"1194");
+            session.details.endpoint = format!("{host}:{port}");
         }
     }
 
-    let parsed = std::fs::read_to_string(config_path)
-        .ok()
-        .and_then(|text| crate::openvpn::parser::parse_ovpn_conf(&text).ok());
-    if let Some(parsed) = parsed {
+    if let Ok(parsed) = crate::openvpn::parser::parse_ovpn_file(config_path) {
         if session.details.endpoint.is_empty() {
             if let Some(remote) = parsed.remotes.first() {
                 session.details.endpoint = format!("{}:{}", remote.host, remote.port);
@@ -525,6 +537,22 @@ fn check_openvpn_by_pid(
     }
 
     Some(session)
+}
+
+/// The device list covers every tun on the host, not this process's: it
+/// fills in the known device's address, and otherwise is only a guess that
+/// must skip `WireGuard` tunnels (one `wg` call each, so only while guessing).
+fn tun_device<'a>(
+    devices: &'a [(String, String, String)],
+    detected: &str,
+) -> Option<&'a (String, String, String)> {
+    if detected.is_empty() {
+        devices
+            .iter()
+            .find(|(iface, _, _)| !crate::wireguard::WgTunnel::interface_exists(iface))
+    } else {
+        devices.iter().find(|(iface, _, _)| iface == detected)
+    }
 }
 
 /// Parse ps etime format: [[dd-]hh:]mm:ss or just ss for very short uptimes
@@ -588,6 +616,58 @@ fn parse_ps_etime(etime: &str) -> Option<std::time::Duration> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wireguard_session_names_the_servers_its_peers_use() {
+        let peer = |endpoint: Option<&str>| crate::tunnel::TunnelPeerStatus {
+            public_key: String::new(),
+            endpoint: endpoint.map(str::to_owned),
+            allowed_routes: Vec::new(),
+            latest_handshake: None,
+            evidence_observed_at: SystemTime::UNIX_EPOCH,
+            evidence_generation: 0,
+            persistent_keepalive: None,
+            bytes_rx: 0,
+            bytes_tx: 0,
+        };
+        let session = ActiveSession {
+            wireguard_peers: vec![
+                peer(Some("198.51.100.7:51820")),
+                peer(None),
+                peer(Some("[2001:db8::7]:51820")),
+            ],
+            ..ActiveSession::default()
+        };
+        assert_eq!(
+            session.peer_servers().collect::<Vec<_>>(),
+            [
+                std::net::IpAddr::from([198, 51, 100, 7]),
+                "2001:db8::7".parse().unwrap()
+            ]
+        );
+    }
+
+    /// Every scan of every up `OpenVPN` tunnel used to ask `wg` about each
+    /// tun device on the host; a known device needs no `wg` call at all.
+    #[test]
+    fn a_known_openvpn_device_asks_wireguard_nothing() {
+        let device = |name: &str| (name.to_string(), "1500".to_string(), "10.8.0.2".to_string());
+        let devices = [device("utun4"), device("utun5"), device("utun6")];
+        let runner = crate::process::MockRunner::new();
+        runner.expect(
+            crate::process::mock::SpecMatcher::ExactProgram("wg".into()),
+            crate::process::mock::ScriptedOutcome::Failure("No such device".into()),
+        );
+
+        crate::process::with_runner(&runner, || {
+            let known = tun_device(&devices, "utun6");
+            assert_eq!(known.map(|found| found.0.as_str()), Some("utun6"));
+            assert!(runner.invocations().is_empty());
+            let guessed = tun_device(&devices, "");
+            assert_eq!(guessed.map(|found| found.0.as_str()), Some("utun4"));
+        });
+        assert_eq!(runner.invocations().len(), 1);
+    }
 
     /// Without root a running mesh network cannot be seen, so a scan that
     /// includes one is incomplete: unknown, never "disconnected".
@@ -677,6 +757,26 @@ mod tests {
                 crate::platform::DefaultRouteObservation::ProbeFailed
             ),
             "default ScannerResult must have no route interface"
+        );
+    }
+
+    #[test]
+    fn openvpn_processes_carry_start_time_and_args_from_one_listing() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let listing = "  PID     ELAPSED COMMAND
+    1  2-03:04:05 /sbin/launchd
+  812       01:23 openvpn --config '/p/my  corp.ovpn' --remote vpn.example 443
+  900       00:05 openvpn --version
+  901 bogus
+";
+        assert_eq!(
+            parse_openvpn_processes(listing, now),
+            vec![OpenVpnProcess {
+                config: PathBuf::from("/p/my  corp.ovpn"),
+                pid: 812,
+                started_at: Some(now - Duration::from_secs(83)),
+                command: "openvpn --config '/p/my  corp.ovpn' --remote vpn.example 443".into(),
+            }]
         );
     }
 

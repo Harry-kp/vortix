@@ -173,11 +173,11 @@ pub const CONFIG_VIEWER_CHROME_LINES: u16 = 4;
 // === UI Messages ===
 
 /// Backend initialization message.
-pub const MSG_BACKEND_INIT: &str = "IO: Initializing VPN backend...";
+pub const MSG_BACKEND_INIT: &str = "IO: Initializing VPN backend…";
 /// Detection in progress placeholder.
-pub const MSG_DETECTING: &str = "Detecting...";
+pub const MSG_DETECTING: &str = "Detecting…";
 /// Data fetching placeholder.
-pub const MSG_FETCHING: &str = "Fetching...";
+pub const MSG_FETCHING: &str = "Fetching…";
 /// What ISP and location read when the lookup answered without them.
 pub const MSG_UNKNOWN: &str = "Unknown";
 
@@ -226,17 +226,17 @@ pub const TITLE_AUTH_PROMPT: &str = " VPN Authentication ";
 /// Title for the authentication overlay (manage/edit flow).
 pub const TITLE_AUTH_MANAGE: &str = " Edit Auth Credentials ";
 /// Footer keybindings for the auth overlay (connect flow).
-pub const TITLE_AUTH_FOOTER: &str = " [Tab] Switch  [^R] Show  [Enter] Connect  [Esc] Cancel ";
+pub const TITLE_AUTH_FOOTER: &str = " [Enter] Connect  [Esc] Cancel  [Tab] Switch  [^R] Show ";
 /// Footer keybindings for the auth overlay (manage/edit flow).
-pub const TITLE_AUTH_MANAGE_FOOTER: &str = " [Tab] Switch  [^R] Show  [Enter] Save  [Esc] Cancel ";
+pub const TITLE_AUTH_MANAGE_FOOTER: &str = " [Enter] Save  [Esc] Cancel  [Tab] Switch  [^R] Show ";
 
 // === Import & Download Configuration ===
 
 /// Maximum config file size (1 MB). Anything larger is almost certainly not a VPN config.
 pub const MAX_CONFIG_SIZE_BYTES: u64 = 1_024 * 1_024;
 
-/// Default filename for downloaded profiles if none can be determined.
-pub const DEFAULT_IMPORTED_FILENAME: &str = "imported_profile.conf";
+/// Default file stem for a downloaded profile whose URL names no file.
+pub const DEFAULT_IMPORTED_FILENAME: &str = "imported";
 
 // === UI Labels & Titles ===
 
@@ -263,7 +263,7 @@ pub const EXT_OVPN: &str = ".ovpn";
 
 // === Messages: General (Toast/Logs) ===
 
-pub const MSG_DOWNLOADING: &str = "Downloading profile...";
+pub const MSG_DOWNLOADING: &str = "Downloading profile…";
 pub const MSG_DOWNLOAD_FAILED: &str = "Download failed: ";
 pub const MSG_IMPORT_ERROR: &str = "Error: ";
 pub const MSG_NO_FILES_FOUND: &str = "No .conf or .ovpn files found";

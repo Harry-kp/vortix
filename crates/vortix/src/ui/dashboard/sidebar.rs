@@ -10,6 +10,7 @@
 //!   '●'  Connected               → theme::current().success (bold if primary)
 //!   '◐'  Connecting              → theme::current().warning
 //!   '↻'  Reconnecting            → theme::current().warning + Modifier::DIM
+//!   '■'  Stopped (gave up)       → theme::current().warning
 //!   '◑'  Disconnecting           → theme::current().warning
 //!   '?'  AwaitingCredentials     → theme::current().warning
 //!   '✗'  Disconnected w/ failure → theme::current().error
@@ -79,7 +80,7 @@ fn status_badge_for(
     (s.glyph, s.style())
 }
 
-fn status_sigil_id(
+pub(super) fn status_sigil_id(
     tunnel: &TunnelView,
     protocol: Option<crate::profile::ProtocolKind>,
 ) -> crate::ui::sigils::SigilId {
@@ -93,6 +94,7 @@ fn status_sigil_id(
                 SigilId::Connecting
             }
         }
+        Phase::Waiting { retry_at: None } => SigilId::Stopped,
         Phase::Waiting { .. } => SigilId::Reconnecting,
         Phase::Stopping => SigilId::Disconnecting,
         Phase::AwaitingCredentials => SigilId::AwaitingInput,
@@ -188,9 +190,10 @@ fn profile_row(
         };
         let mut spans = vec![Span::styled(glyph, badge_style)];
         if signal.risk {
+            let risk = crate::ui::sigils::sigil(crate::ui::sigils::SigilId::RiskMarker);
             spans.push(Span::styled(
-                "!",
-                Style::default().fg(row_fg(is_selected, theme::current().warning)),
+                risk.glyph,
+                risk.style().fg(row_fg(is_selected, risk.color())),
             ));
         }
         Cell::from(Line::from(spans))
@@ -227,20 +230,15 @@ fn profile_row(
     let display_name = crate::ui::helpers::truncate_to_width(&profile.name, name_budget);
     let mut name_spans = vec![Span::styled(display_name, name_style)];
     if show_primary_marker {
+        let primary = crate::ui::sigils::sigil(crate::ui::sigils::SigilId::PrimaryMarker);
         name_spans.push(Span::styled(
-            " *",
-            Style::default()
-                .fg(row_fg(is_selected, signal.accent))
-                .add_modifier(Modifier::BOLD),
+            format!(" {}", primary.glyph),
+            primary.style().fg(row_fg(is_selected, primary.color())),
         ));
     }
     let name_cell = Cell::from(Line::from(name_spans));
 
-    let proto_icon = match profile.protocol {
-        crate::profile::ProtocolKind::WireGuard => "WG",
-        crate::profile::ProtocolKind::OpenVpn => "OV",
-        crate::profile::ProtocolKind::Mesh(driver) => driver.short(),
-    };
+    let proto_icon = profile.protocol.short();
     let proto_color = if is_selected {
         theme::current().row_selected_fg
     } else if signal.is_active {
@@ -311,7 +309,9 @@ fn render_empty_state(frame: &mut Frame, inner: Rect) {
         ]),
     ];
     frame.render_widget(
-        Paragraph::new(empty_msg).alignment(Alignment::Center),
+        Paragraph::new(empty_msg)
+            .alignment(Alignment::Center)
+            .wrap(ratatui::widgets::Wrap { trim: true }),
         inner,
     );
 }
@@ -442,7 +442,12 @@ mod tests {
     }
 
     fn snap_reconnecting(name: &str) -> TunnelView {
-        crate::app::connection::test_view(name, Phase::Waiting { retry_at: None })
+        crate::app::connection::test_view(
+            name,
+            Phase::Waiting {
+                retry_at: Some(std::time::Instant::now()),
+            },
+        )
     }
 
     fn render_to_string(app: &mut App, width: u16, height: u16) -> String {
@@ -464,6 +469,15 @@ mod tests {
         );
     }
 
+    /// The sidebar is 19 columns wide in a 60-column terminal: the hint
+    /// wraps between words instead of losing "add a VPN".
+    #[test]
+    fn the_empty_state_hint_wraps_in_a_narrow_sidebar() {
+        let mut app = App::new_test();
+        let out = render_to_string(&mut app, 19, 10);
+        assert!(out.contains("add a VPN"), "{out}");
+    }
+
     /// The sidebar is 26 columns wide in an 80-column terminal.
     #[test]
     fn a_short_name_is_readable_at_80_columns() {
@@ -478,7 +492,7 @@ mod tests {
         let mut app = App::new_test();
         app.runtime.profiles = vec![make_profile("01-openvpn-udp-full")];
         let out = render_to_string(&mut app, 26, 6);
-        assert!(out.contains("01-openvpn-..."), "got:\n{out}");
+        assert!(out.contains("01-openvpn-ud…"), "got:\n{out}");
     }
 
     #[test]
@@ -602,6 +616,13 @@ mod tests {
             style.add_modifier.contains(Modifier::DIM),
             "reconnecting must dim to distinguish from connecting under monochrome — got {style:?}"
         );
+    }
+
+    #[test]
+    fn a_tunnel_that_gave_up_shows_the_stopped_glyph() {
+        let snap = crate::app::connection::test_view("vpn1", Phase::Waiting { retry_at: None });
+        let (glyph, _) = status_badge_for(&snap, Some(ProtocolKind::WireGuard));
+        assert_eq!(glyph, "■");
     }
 
     // ── width discipline ──────────────────────────────────────────────

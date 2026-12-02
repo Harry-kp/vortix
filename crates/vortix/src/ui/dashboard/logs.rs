@@ -36,7 +36,7 @@ pub(super) fn render(frame: &mut Frame, app: &mut App, area: Rect) {
         None | Some(_) => "",
     };
 
-    let title = event_log_title(app.logs_auto_scroll, filter_label);
+    let title = event_log_title(app.logs_auto_scroll, filter_label, area.width);
 
     let block = Block::default()
         .borders(Borders::ALL)
@@ -58,60 +58,85 @@ pub(super) fn render(frame: &mut Frame, app: &mut App, area: Rect) {
 
     if all_logs.is_empty() {
         frame.render_widget(
-            Paragraph::new("No activity yet").alignment(Alignment::Center),
+            Paragraph::new(if app.log_level_filter.is_some() {
+                "Nothing at this level · f for more"
+            } else {
+                "No activity yet"
+            })
+            .alignment(Alignment::Center),
             inner,
         );
         return;
     }
 
+    let width = usize::from(inner.width);
     let lines: Vec<Line> = all_logs
         .iter()
-        .map(|entry| {
-            let time_str = crate::ui::helpers::format_system_time_local(entry.timestamp);
-            let level_tag = entry.level.prefix();
-
-            let cat = format!(
-                "{:<width$}",
-                entry.category,
-                width = constants::LOG_CATEGORY_WIDTH
-            );
-
-            let level_style = match entry.level {
-                logger::LogLevel::Error => Style::default().fg(theme::current().error),
-                logger::LogLevel::Warning => Style::default().fg(theme::current().warning),
-                logger::LogLevel::Info => Style::default().fg(theme::current().nord_frost_3),
-                logger::LogLevel::Debug => Style::default().fg(theme::current().inactive),
-            };
-
-            let msg_style = match entry.level {
-                logger::LogLevel::Error => Style::default().fg(theme::current().error),
-                logger::LogLevel::Warning => Style::default().fg(theme::current().warning),
-                logger::LogLevel::Info => {
-                    if entry.message.contains("Connected") || entry.message.contains("secure") {
-                        Style::default().fg(theme::current().success)
-                    } else {
-                        Style::default().fg(theme::current().inactive)
-                    }
-                }
-                logger::LogLevel::Debug => Style::default().fg(theme::current().inactive),
-            };
-
-            Line::from(vec![
-                Span::styled(
-                    format!("[{time_str}] "),
-                    Style::default().fg(theme::current().text_secondary),
-                ),
-                Span::styled(format!("{level_tag} "), level_style),
-                Span::styled(
-                    format!("{cat}  "),
-                    Style::default().fg(theme::current().nord_polar_night_4),
-                ),
-                Span::styled(entry.message.clone(), msg_style),
-            ])
-        })
+        .flat_map(|entry| event_lines(entry, width))
         .collect();
 
     render_log_lines(frame, app, area, inner, &lines);
+}
+
+/// One Event Log entry in rows `width` wide; continuation rows start under the message.
+fn event_lines(entry: &logger::LogEntry, width: usize) -> Vec<Line<'static>> {
+    let time_str = crate::ui::helpers::format_system_time_local(entry.timestamp);
+    let level_tag = entry.level.prefix();
+
+    let cat = format!(
+        "{:<width$}",
+        entry.category,
+        width = constants::LOG_CATEGORY_WIDTH
+    );
+
+    let level_style = match entry.level {
+        logger::LogLevel::Error => Style::default().fg(theme::current().error),
+        logger::LogLevel::Warning => Style::default().fg(theme::current().warning),
+        logger::LogLevel::Info => Style::default().fg(theme::current().nord_frost_3),
+        logger::LogLevel::Debug => Style::default().fg(theme::current().inactive),
+    };
+
+    let msg_style = match entry.level {
+        logger::LogLevel::Error => Style::default().fg(theme::current().error),
+        logger::LogLevel::Warning => Style::default().fg(theme::current().warning),
+        logger::LogLevel::Info => {
+            if entry.message.contains("Connected") || entry.message.contains("secure") {
+                Style::default().fg(theme::current().success)
+            } else {
+                Style::default().fg(theme::current().inactive)
+            }
+        }
+        logger::LogLevel::Debug => Style::default().fg(theme::current().inactive),
+    };
+
+    let head = vec![
+        Span::styled(
+            format!("[{time_str}] "),
+            Style::default().fg(theme::current().text_secondary),
+        ),
+        Span::styled(format!("{level_tag} "), level_style),
+        Span::styled(
+            format!("{cat}  "),
+            Style::default().fg(theme::current().inactive),
+        ),
+    ];
+    let indent: usize = head.iter().map(Span::width).sum();
+    if width < indent + 10 || entry.message.trim().is_empty() {
+        let mut spans = head;
+        spans.push(Span::styled(entry.message.clone(), msg_style));
+        return vec![Line::from(spans)];
+    }
+    let mut head = Some(head);
+    helpers::wrap_to_width(&entry.message, width - indent)
+        .into_iter()
+        .map(|chunk| {
+            let mut spans = head
+                .take()
+                .unwrap_or_else(|| vec![Span::raw(" ".repeat(indent))]);
+            spans.push(Span::styled(chunk, msg_style));
+            Line::from(spans)
+        })
+        .collect()
 }
 
 /// Either log's lines, following the end unless the user scrolled up.
@@ -169,10 +194,12 @@ fn render_tunnel_log(
     } else {
         " [Paused]"
     };
+    let short = format!(" VPN log{paused} ");
     let title = match name {
         Some(name) => format!(" {name} log{session}{paused} "),
-        None => format!(" VPN log{paused} "),
+        None => short.clone(),
     };
+    let title = helpers::panel_title(&[&title, &short, " Log "], area.width);
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(border_style)
@@ -246,9 +273,16 @@ fn read_end(path: &std::path::Path, len: u64) -> std::io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn event_log_title(auto_scroll: bool, filter_label: &str) -> String {
+fn event_log_title(auto_scroll: bool, filter_label: &str, width: u16) -> String {
     let state = if auto_scroll { "Live" } else { "Paused" };
-    format!(" Event Log [{state}{filter_label}] ")
+    helpers::panel_title(
+        &[
+            &format!(" Event Log [{state}{filter_label}] "),
+            &format!(" Log [{state}{filter_label}] "),
+            " Log ",
+        ],
+        width,
+    )
 }
 
 #[cfg(test)]
@@ -456,9 +490,43 @@ mod tests {
         assert!(body.contains("Event Log"), "{body}");
     }
 
+    /// A wrapped event continues under its message, not under the timestamp.
+    #[test]
+    fn a_wrapped_event_hangs_under_its_message() {
+        let entry = crate::logger::LogEntry {
+            timestamp: SystemTime::now(),
+            level: crate::logger::LogLevel::Info,
+            category: "NET".into(),
+            message: "word ".repeat(30),
+        };
+        let lines = super::event_lines(&entry, 60);
+        assert!(lines.len() > 1);
+        let message_column = lines[0].width() - lines[0].spans.last().unwrap().width();
+        for line in &lines[1..] {
+            let text = line.to_string();
+            assert!(line.width() <= 60, "{text}");
+            assert_eq!(
+                text.len() - text.trim_start().len(),
+                message_column,
+                "{text}"
+            );
+        }
+    }
+
+    /// A narrow panel's title drops words instead of cutting one.
+    #[test]
+    fn a_narrow_event_log_title_drops_whole_words() {
+        assert_eq!(
+            super::event_log_title(false, " Warn+", 22),
+            " Log [Paused Warn+] "
+        );
+        assert_eq!(super::event_log_title(true, "", 14), " Log [Live] ");
+        assert_eq!(super::event_log_title(false, " Warn+", 14), " Log ");
+    }
+
     #[test]
     fn event_log_title_does_not_advertise_dormant_background_actions() {
-        let title = super::event_log_title(true, "");
+        let title = super::event_log_title(true, "", 80);
 
         assert_eq!(title, " Event Log [Live] ");
         assert!(!title.contains("Background"));

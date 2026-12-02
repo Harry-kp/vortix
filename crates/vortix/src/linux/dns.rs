@@ -149,7 +149,7 @@ impl DnsPolicyAdapter for LinuxDns {
             return degraded(
                 desired.generation,
                 previous_effective,
-                "Linux DNS ownership ledger is unavailable".into(),
+                "Linux DNS ownership record is unavailable".into(),
             );
         };
         engine.apply(
@@ -166,7 +166,7 @@ impl DnsPolicyAdapter for LinuxDns {
         _effective: &DnsEffectiveState,
     ) -> Result<(), Vec<String>> {
         let Ok(mut engine) = policy_engine().lock() else {
-            return Err(vec!["Linux DNS ownership ledger is unavailable".into()]);
+            return Err(vec!["Linux DNS ownership record is unavailable".into()]);
         };
         engine.verify_policy(selected_backend(), desired)
     }
@@ -429,7 +429,8 @@ impl<R: DnsCommandRunner> LinuxDnsPolicyEngine<R> {
                 interface.to_string(),
                 ResolvconfOwnership {
                     resource: resource_for(LinuxDnsBackend::Resolvconf, generation, assignment),
-                    prior: current,
+                    // An earlier run's record is not what the host had before it.
+                    prior: current.filter(|record| !is_vortix_record(record)),
                     applied: Vec::new(),
                 },
             );
@@ -511,6 +512,16 @@ impl<R: DnsCommandRunner> LinuxDnsPolicyEngine<R> {
                 || desired_resolvconf.contains(&resource.id);
             if desired || authorized_ids.contains(&resource.id) {
                 continue;
+            }
+            // `vortix.<interface>` is Vortix's own key: a record an earlier run
+            // left there is removed, or its resolver outlives the tunnel.
+            if let Some(interface) = resource.id.strip_prefix("resolvconf:") {
+                if read_resolvconf_record(&mut self.runner, interface)?
+                    .is_none_or(|record| is_vortix_record(&record))
+                {
+                    write_resolvconf_record(&mut self.runner, interface, None)?;
+                    continue;
+                }
             }
             return Err(format!(
                 "refusing to release {} from persisted DNS ownership alone; current process did not create or verify it",
@@ -884,8 +895,14 @@ fn verify_resolved_state<R: DnsCommandRunner>(
     }
 }
 
+const RESOLVCONF_MARKER: &str = "# managed-by: vortix dns";
+
+fn is_vortix_record(record: &[u8]) -> bool {
+    record.starts_with(RESOLVCONF_MARKER.as_bytes())
+}
+
 pub(crate) fn resolvconf_body(generation: u64, assignment: &DnsAssignment) -> Vec<u8> {
-    let mut body = format!("# managed-by: vortix dns generation {generation}\n").into_bytes();
+    let mut body = format!("{RESOLVCONF_MARKER} generation {generation}\n").into_bytes();
     for server in &assignment.servers {
         body.extend(format!("nameserver {server}\n").into_bytes());
     }
@@ -907,11 +924,21 @@ fn read_resolvconf_record<R: DnsCommandRunner>(
         .timeout(RESOLVECTL_CALL_TIMEOUT),
     )?;
     if output.success {
-        return Ok((!output.stdout.is_empty()).then_some(output.stdout));
+        // openresolv lists a record under a `# resolv.conf from <key>` header.
+        let header = format!("# resolv.conf from vortix.{interface}\n");
+        let body = output
+            .stdout
+            .strip_prefix(header.as_bytes())
+            .unwrap_or(&output.stdout);
+        return Ok((!normalized_record(body).is_empty()).then(|| body.to_vec()));
     }
     let error = String::from_utf8_lossy(&output.stderr).into_owned();
     let lower = error.to_ascii_lowercase();
-    if lower.is_empty() || lower.contains("not found") || lower.contains("no such") {
+    if lower.is_empty()
+        || lower.contains("not found")
+        || lower.contains("no such")
+        || lower.contains("no resolv.conf for")
+    {
         Ok(None)
     } else {
         Err(error)
@@ -1118,8 +1145,10 @@ pub(crate) fn parse_nmcli_dns_server(text: &str) -> Option<String> {
 
 /// Try to get DNS from resolvectl (systemd-resolved, most modern distros).
 fn try_get_dns_resolvectl() -> Option<String> {
-    let output =
-        crate::process::run(CommandSpec::oneshot("resolvectl", vec!["status".into()])).ok()?;
+    let output = crate::process::run(
+        CommandSpec::oneshot("resolvectl", vec!["status".into()]).timeout(Duration::from_secs(2)),
+    )
+    .ok()?;
 
     if !output.success() {
         return None;
@@ -1130,10 +1159,10 @@ fn try_get_dns_resolvectl() -> Option<String> {
 
 /// Try to get DNS from `nmcli` (`NetworkManager` distros).
 fn try_get_dns_nmcli() -> Option<String> {
-    let output = crate::process::run(CommandSpec::oneshot(
-        "nmcli",
-        vec!["dev".into(), "show".into()],
-    ))
+    let output = crate::process::run(
+        CommandSpec::oneshot("nmcli", vec!["dev".into(), "show".into()])
+            .timeout(Duration::from_secs(2)),
+    )
     .ok()?;
 
     if !output.success() {
@@ -1360,9 +1389,22 @@ mod tests {
                     }
                     Ok(Self::output(Vec::new()))
                 }
-                ("resolvconf", [flag, record]) if flag == "-l" => Ok(Self::output(
-                    self.resolvconf.get(record).cloned().unwrap_or_default(),
-                )),
+                // What openresolv prints: a header per record, and exit 2 for none.
+                ("resolvconf", [flag, record]) if flag == "-l" => {
+                    Ok(match self.resolvconf.get(record) {
+                        Some(body) => {
+                            let mut listed = format!("# resolv.conf from {record}\n").into_bytes();
+                            listed.extend(body);
+                            listed.push(b'\n');
+                            Self::output(listed)
+                        }
+                        None => DnsCommandOutput {
+                            success: false,
+                            stdout: Vec::new(),
+                            stderr: format!("No resolv.conf for key {record}\n").into_bytes(),
+                        },
+                    })
+                }
                 ("resolvconf", [flag, record, ..]) if flag == "-a" => {
                     self.resolvconf
                         .insert(record.clone(), spec.stdin_bytes.unwrap_or_default());
@@ -1870,6 +1912,113 @@ mod tests {
         assert!(engine
             .verify_policy(LinuxDnsBackend::Resolvconf, &desired)
             .is_err());
+    }
+
+    /// openresolv answers `-l` for a missing key with exit 2 and lists a
+    /// present one under a header; the backend read both as failures.
+    #[test]
+    fn an_openresolv_record_is_applied_and_released() {
+        let mut engine = LinuxDnsPolicyEngine::new(FakeDnsCommandRunner::default());
+        let desired = policy(
+            1,
+            vec![assignment_for("wg0", "1.1.1.1", DnsScope::CatchAll)],
+        );
+        let applied = engine.apply(
+            LinuxDnsBackend::Resolvconf,
+            &desired,
+            None,
+            &DnsEffectiveState::default(),
+        );
+        assert_eq!(applied.status, DnsEffectiveStatus::Applied, "{applied:?}");
+        let released = engine.apply(
+            LinuxDnsBackend::Resolvconf,
+            &policy(2, Vec::new()),
+            Some(&desired),
+            &applied,
+        );
+        assert_eq!(
+            released.status,
+            DnsEffectiveStatus::Released,
+            "{released:?}"
+        );
+        assert!(engine.runner.resolvconf.is_empty());
+    }
+
+    /// After a crash the in-memory ledger is empty but the exclusive record is
+    /// still there: it must go, never become the "previous" DNS to restore.
+    #[test]
+    fn a_record_left_by_an_earlier_run_is_removed() {
+        let desired = policy(
+            1,
+            vec![assignment_for("wg0", "1.1.1.1", DnsScope::CatchAll)],
+        );
+        let leftover = resolvconf_body(1, &desired.assignments[0]);
+        let persisted = DnsEffectiveState {
+            requested_generation: 1,
+            applied_generation: Some(1),
+            status: DnsEffectiveStatus::Applied,
+            owned: vec![resource_for(
+                LinuxDnsBackend::Resolvconf,
+                1,
+                &desired.assignments[0],
+            )],
+            errors: Vec::new(),
+        };
+
+        // The tunnel died with the old process.
+        let mut engine = LinuxDnsPolicyEngine::new(FakeDnsCommandRunner::default());
+        engine
+            .runner
+            .resolvconf
+            .insert("vortix.wg0".into(), leftover.clone());
+        let released = engine.apply(
+            LinuxDnsBackend::Resolvconf,
+            &policy(2, Vec::new()),
+            None,
+            &persisted,
+        );
+        assert_eq!(
+            released.status,
+            DnsEffectiveStatus::Released,
+            "{released:?}"
+        );
+        assert!(engine.runner.resolvconf.is_empty());
+
+        // The tunnel survived and is adopted, then disconnected.
+        let mut engine = LinuxDnsPolicyEngine::new(FakeDnsCommandRunner::default());
+        engine
+            .runner
+            .resolvconf
+            .insert("vortix.wg0".into(), leftover);
+        let adopted = engine.apply(LinuxDnsBackend::Resolvconf, &desired, None, &persisted);
+        assert_eq!(adopted.status, DnsEffectiveStatus::Applied, "{adopted:?}");
+        let released = engine.apply(
+            LinuxDnsBackend::Resolvconf,
+            &policy(2, Vec::new()),
+            Some(&desired),
+            &adopted,
+        );
+        assert_eq!(
+            released.status,
+            DnsEffectiveStatus::Released,
+            "{released:?}"
+        );
+        assert!(engine.runner.resolvconf.is_empty());
+
+        // A record Vortix did not write is left alone.
+        let mut engine = LinuxDnsPolicyEngine::new(FakeDnsCommandRunner::default());
+        engine
+            .runner
+            .resolvconf
+            .insert("vortix.wg0".into(), b"nameserver 9.9.9.9\n".to_vec());
+        let refused = engine.apply(
+            LinuxDnsBackend::Resolvconf,
+            &policy(2, Vec::new()),
+            None,
+            &persisted,
+        );
+        assert_eq!(refused.status, DnsEffectiveStatus::Degraded);
+        assert!(engine.runner.mutations().is_empty());
     }
 
     // ── existing read-only resolver tests ────────────────────────────────

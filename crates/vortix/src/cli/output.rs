@@ -206,29 +206,137 @@ fn print_error(mode: OutputMode, command: &str, err: CliError) {
     }
 }
 
+/// A command-line usage error: in the JSON envelope when `--json` was
+/// given, otherwise clap's own text. Help and `--version` stay text.
+pub fn exit_usage_error(error: &clap::Error) -> ! {
+    use clap::CommandFactory as _;
+    let lenient = crate::cli::args::Args::command()
+        .ignore_errors(true)
+        .try_get_matches_from(std::env::args_os());
+    let json = lenient.as_ref().is_ok_and(|matches| {
+        let flag = |m: &clap::ArgMatches| matches!(m.try_get_one::<bool>("json"), Ok(Some(true)));
+        flag(matches) || matches.subcommand().is_some_and(|(_, sub)| flag(sub))
+    });
+    if !json || !error.use_stderr() {
+        error.exit();
+    }
+    let sub = lenient
+        .ok()
+        .and_then(|m| m.subcommand_name().map(str::to_string));
+    let rendered = error.render().to_string();
+    let message = rendered.trim_start_matches("error: ").split("\n\n").next();
+    print_error(
+        OutputMode::Json,
+        sub.as_deref().unwrap_or("vortix"),
+        CliError {
+            code: "usage",
+            message: message.unwrap_or_default().to_string(),
+            hint: Some(sub.as_ref().map_or("See: vortix --help".into(), |s| {
+                format!("See: vortix {s} --help")
+            })),
+        },
+    );
+    std::process::exit(error.exit_code());
+}
+
 /// Convenience: build a `CliError` for permission denied.
 #[must_use]
-pub fn err_permission_denied(fix_command: &str) -> CliError {
+pub fn err_permission_denied() -> CliError {
     CliError {
         code: "permission_denied",
         message: "VPN operations require root privileges".into(),
-        hint: Some(format!("Re-run with: sudo {fix_command}")),
+        hint: Some(format!("Re-run with: {}", rerun_with_sudo())),
     }
 }
 
-/// Convenience: build a `CliError` for profile not found.
+/// This invocation as a `sudo` command to paste.
+#[must_use]
+pub fn rerun_with_sudo() -> String {
+    format!("sudo {}", this_command())
+}
+
+/// This invocation as a command to paste, with `-C` placed first.
+#[must_use]
+pub fn this_command() -> String {
+    let mut argv = std::env::args().skip(1);
+    let mut kept = Vec::new();
+    while let Some(arg) = argv.next() {
+        if arg == "-C" || arg == "--config-dir" {
+            argv.next();
+        } else if !arg.starts_with("-C") && !arg.starts_with("--config-dir=") {
+            kept.push(arg);
+        }
+    }
+    vortix_command(&kept.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
+/// `sudo vortix <args>` for this config directory, quoted for a shell.
+#[must_use]
+pub fn sudo_command(args: &[&str]) -> String {
+    format!("sudo {}", vortix_command(args))
+}
+
+/// `vortix <args>` for this config directory, quoted for a shell. sudo
+/// resets the environment, so a directory chosen by `VORTIX_CONFIG_DIR` or
+/// `XDG_CONFIG_HOME` is passed as `-C`.
+#[must_use]
+pub fn vortix_command(args: &[&str]) -> String {
+    let config_dir = crate::config::get_config_dir().ok();
+    let sudo_default = crate::config::user_home()
+        .map(|home| home.join(".config").join(crate::constants::APP_NAME));
+    let mut words = vec!["vortix".to_string()];
+    if let Some(dir) = config_dir.filter(|dir| Some(dir) != sudo_default.as_ref()) {
+        words.push("-C".into());
+        words.push(shell_quote(&dir.to_string_lossy()));
+    }
+    words.extend(args.iter().map(|arg| shell_quote(arg)));
+    words.join(" ")
+}
+
+fn shell_quote(word: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "-_./=:,@%+".contains(c);
+    if !word.is_empty() && word.chars().all(plain) {
+        word.to_string()
+    } else {
+        format!("'{}'", word.replace('\'', "'\\''"))
+    }
+}
+
+/// Convenience: build a `CliError` for profile not found, suggesting the
+/// profile a different case or its file's name points to.
 #[must_use]
 pub fn err_not_found(profile: &str) -> CliError {
+    let stem = std::path::Path::new(profile)
+        .file_stem()
+        .and_then(std::ffi::OsStr::to_str)
+        .unwrap_or(profile);
+    let list = format!("See the available profiles: {}", vortix_command(&["list"]));
+    let hint = crate::config::profiles::load_profiles()
+        .into_iter()
+        .find(|known| {
+            known.name.eq_ignore_ascii_case(profile) || known.name.eq_ignore_ascii_case(stem)
+        })
+        .map_or(list.clone(), |known| {
+            format!("Did you mean '{}'? {list}", known.name)
+        });
     CliError {
         code: "not_found",
         message: format!("Profile '{profile}' not found"),
-        hint: Some("Run 'vortix list' to see available profiles".into()),
+        hint: Some(hint),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hints_quote_what_a_shell_would_split() {
+        assert_eq!(shell_quote("work"), "work");
+        assert_eq!(shell_quote("my vpn"), "'my vpn'");
+        assert_eq!(shell_quote("it's"), "'it'\\''s'");
+        assert_eq!(shell_quote(""), "''");
+    }
 
     #[test]
     fn schema_version_is_pinned_to_2() {

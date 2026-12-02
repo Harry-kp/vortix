@@ -11,20 +11,10 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand, ValueHint};
 
 /// VPN terminal UI (TUI) for `WireGuard` and `OpenVPN` with multi-tunnel control, real-time telemetry, and a kill switch.
-///
-/// Run without arguments to launch the interactive dashboard.
-/// Use subcommands for headless CLI operations (ideal for scripts, cron, and AI agents).
-///
-/// EXAMPLES:
-///     vortix                            Launch TUI dashboard
-///     sudo vortix up work-vpn           Connect to 'work-vpn'
-///     vortix status --json              Machine-readable connection status
-///     vortix list --names-only          Profile names for scripting
-///     vortix completions bash > ~/.local/share/bash-completion/completions/vortix
 #[derive(Parser, Debug)]
-#[command(author, version, about, long_about = None, after_long_help = GLOBAL_EXAMPLES)]
+#[command(author, version, about, long_about = None, after_long_help = EXIT_CODES)]
 pub struct Args {
-    /// Override config directory [env: `VORTIX_CONFIG_DIR`]
+    /// Override config directory
     #[arg(
         short = 'C',
         long,
@@ -52,24 +42,36 @@ pub struct Args {
     pub command: Option<Commands>,
 }
 
-const GLOBAL_EXAMPLES: &str = "\
-GLOBAL FLAGS:
-    -j, --json          Machine-readable JSON output
-    -q, --quiet         Suppress all output except errors
-    -v, --verbose       Verbose debug output
-    -C, --config-dir    Override config directory
-
-ENVIRONMENT VARIABLES:
-    VORTIX_CONFIG_DIR   Override config directory
-
+const EXIT_CODES: &str = "\
 EXIT CODES:
     0  Success
     1  General error
-    2  Permission denied (needs sudo)
+    2  Needs root (sudo), or a mistyped command line
     3  Not found (profile doesn't exist)
-    4  State conflict (already connected/disconnected)
-    5  Missing dependency (wg-quick, openvpn, netbird)
-    6  Timeout";
+    4  State conflict (a conflicting tunnel, another Vortix running, a tunnel Vortix
+       did not start, NetBird already in use, a taken name, a connected profile)
+    5  Missing dependency (wg-quick, openvpn, netbird, resolvconf/systemd-resolved)
+    6  Timeout
+    141 The output pipe closed early (for example, piped into head)";
+
+const IMPORT_HELP: &str = "\
+Import VPN profile(s) from a file, directory, or URL
+
+Takes a WireGuard .conf, an OpenVPN .ovpn or .conf, a NetBird .netbird, a
+directory (every profile in it) or an http(s) URL. A profile is named after
+its file.
+
+NetBird: `netbird` joins the network of the NetBird app on this computer
+(else NetBird's cloud), `netbird <server URL>` a company's own server; each
+signs in on first connect. /var/lib/netbird moves the NetBird app's network,
+device and login to Vortix.
+
+EXAMPLES:
+    vortix import ./work.conf             Import a WireGuard profile
+    vortix import ./configs/              Bulk import from directory
+    vortix import https://example.com/vpn.conf
+    sudo vortix import netbird            Join NetBird (or netbird <server URL>)
+    sudo vortix import /var/lib/netbird   Move from the NetBird app";
 
 /// Available CLI commands.
 #[derive(Subcommand, Debug)]
@@ -82,7 +84,7 @@ pub enum Commands {
     ///
     /// A profile that conflicts with a running tunnel (both want all
     /// traffic, or both route the same networks) exits with code 4.
-    /// `--yes` switches: the new tunnel replaces the conflicting one.
+    /// --yes switches: the new tunnel replaces the conflicting one.
     ///
     /// EXAMPLES:
     ///     sudo vortix up work-vpn               Connect to 'work-vpn'
@@ -97,28 +99,26 @@ pub enum Commands {
         #[arg(value_hint = ValueHint::Other)]
         profile: Option<String>,
 
-        /// Overall connection timeout in seconds (defaults to the protocol
-        /// gate plus a bounded cleanup/control-publication grace)
-        #[arg(long, value_name = "SECS")]
+        /// Overall connection timeout in seconds (default: the protocol's
+        /// connect timeout plus a few seconds to clean up a failed attempt)
+        #[arg(long, value_name = "SECS", value_parser = clap::value_parser!(u64).range(1..=86_400))]
         timeout: Option<u64>,
 
-        /// Bypass the multi-tunnel conflict gate (default-route takeover or
-        /// route overlap) and switch to this tunnel. Without this flag,
-        /// conflicting connects exit with code 4 (`StateConflict`) so
-        /// scripted callers can branch.
+        /// Switch to this tunnel even if it conflicts with a running one
+        /// (both take all traffic, or their routes overlap); it replaces
+        /// that tunnel. Without this flag a conflicting connect exits
+        /// with code 4, so scripts can branch.
         #[arg(short, long)]
         yes: bool,
     },
 
     /// Disconnect from VPN
     ///
-    /// Without arguments, disconnects every active tunnel (preserves
-    /// single-tunnel semantics — for one-tunnel users, "down" still
-    /// means "stop the one tunnel"). With a profile name, disconnects
-    /// that profile only. `--all` is the explicit script-friendly form
-    /// of the no-args behaviour. If already disconnected, exits
-    /// successfully (idempotent). A process still running 5 s after the
-    /// graceful stop is killed on every disconnect.
+    /// Without arguments, disconnects every active tunnel. With a
+    /// profile name, disconnects that profile only. --all spells out
+    /// the no-argument form for scripts. If already disconnected, exits
+    /// successfully. A process still running 5 s after the graceful
+    /// stop is killed.
     ///
     /// EXAMPLES:
     ///     sudo vortix down              Disconnect every active tunnel
@@ -146,9 +146,8 @@ pub enum Commands {
 
     /// Reconnect VPN tunnel(s)
     ///
-    /// Without arguments, cycles every currently-Connected tunnel
-    /// (disconnect then reconnect) — matches today's single-tunnel
-    /// reconnect semantics applied across all active tunnels. With a
+    /// Without arguments, disconnects and reconnects every connected
+    /// tunnel, or the last-used profile when none is connected. With a
     /// profile name, cycles that profile only.
     ///
     /// EXAMPLES:
@@ -157,8 +156,7 @@ pub enum Commands {
     ///     sudo vortix reconnect --json     Reconnect with JSON result
     #[command(verbatim_doc_comment)]
     Reconnect {
-        /// Profile to cycle. Omit to cycle every currently-Connected
-        /// tunnel.
+        /// Profile to cycle. Omit to cycle every connected tunnel.
         #[arg(value_hint = ValueHint::Other)]
         profile: Option<String>,
     },
@@ -187,7 +185,7 @@ pub enum Commands {
         watch: bool,
 
         /// Watch interval in seconds
-        #[arg(long, default_value = "2", value_name = "SECS")]
+        #[arg(long, default_value = "2", value_name = "SECS", value_parser = clap::value_parser!(u64).range(1..=86_400))]
         interval: u64,
 
         /// One-line status summary
@@ -201,24 +199,30 @@ pub enum Commands {
     ///
     /// EXAMPLES:
     ///     vortix list                           Table with all profiles
-    ///     vortix list --json                    JSON object with profiles in `.data`
+    ///     vortix list --json                    JSON with the profiles under data
     ///     vortix list --sort last-used          Most recently used first
-    ///     vortix list --protocol wireguard      Only `WireGuard` profiles
+    ///     vortix list --protocol wireguard      Only profiles of one protocol
     ///     vortix list --names-only              Profile names for scripting
     ///     vortix list --json | jq '.data[].name' Extract names via jq
     #[command(visible_alias = "ls")]
     #[command(verbatim_doc_comment)]
     List {
-        /// Sort by: name, protocol, last-used [default: name]
-        #[arg(short, long, value_name = "FIELD")]
+        /// Sort order [default: name]
+        #[arg(short, long, value_name = "FIELD", value_parser = ["name", "protocol", "last-used"])]
         sort: Option<String>,
 
         /// Reverse sort order
         #[arg(short, long)]
         reverse: bool,
 
-        /// Filter by protocol [wireguard|openvpn]
-        #[arg(short, long, value_name = "PROTO")]
+        /// Only profiles of this protocol
+        #[arg(
+            short,
+            long,
+            value_name = "PROTO",
+            ignore_case = true,
+            value_parser = ["wireguard", "openvpn", "netbird"]
+        )]
         protocol: Option<String>,
 
         /// Print profile names only (one per line)
@@ -227,34 +231,21 @@ pub enum Commands {
     },
 
     /// Import VPN profile(s) from a file, directory, or URL
-    ///
-    /// Supports `.conf` (`WireGuard`), `.ovpn` (`OpenVPN`), `.netbird` (`NetBird`), directories
-    /// for bulk import, and http/https URLs for remote config download. For `NetBird`, `netbird`
-    /// adds the network of the `NetBird` app on this computer (else `NetBird`'s cloud) and
-    /// `netbird <server URL>` a company's own, each signing in on first connect;
-    /// `/var/lib/netbird` moves the app's network here with its device and login.
-    ///
-    /// EXAMPLES:
-    ///     vortix import ./work.conf             Import a `WireGuard` profile
-    ///     vortix import ./configs/              Bulk import from directory
-    ///     vortix import <https://example.com/vpn.conf>
-    ///     sudo vortix import netbird            Join `NetBird` (or `netbird <server URL>`)
-    ///     sudo vortix import /var/lib/netbird   Move from the `NetBird` app
-    #[command(verbatim_doc_comment)]
+    #[command(long_about = IMPORT_HELP)]
     Import {
-        /// Path to a `.conf`/`.ovpn`/`.netbird` file, directory or URL, or `netbird`
-        #[arg(value_hint = ValueHint::AnyPath, required = true, num_args = 1..=2)]
+        /// A .conf, .ovpn or .netbird file, a directory, an http(s) URL, or netbird
+        #[arg(value_hint = ValueHint::AnyPath, required = true, num_args = 1..)]
         file: Vec<String>,
     },
 
     /// Display the configuration of a VPN profile
     ///
-    /// Shows parsed profile details with sensitive values masked by default.
+    /// Shows the profile's name, protocol, location and file; --raw prints the file.
     ///
     /// EXAMPLES:
-    ///     vortix show work-vpn                  Parsed config with masked secrets
-    ///     vortix show work-vpn --raw            Raw `.conf`/`.ovpn` file contents
-    ///     vortix show work-vpn --json           Parsed config as JSON
+    ///     vortix show work-vpn                  Name, protocol, location and file
+    ///     vortix show work-vpn --raw            The profile file, secrets included
+    ///     vortix show work-vpn --json           The same as JSON
     #[command(verbatim_doc_comment)]
     Show {
         /// Profile name
@@ -274,7 +265,7 @@ pub enum Commands {
     /// EXAMPLES:
     ///     vortix delete old-vpn                 Delete with confirmation
     ///     vortix delete old-vpn --yes           Delete without prompting
-    ///     vortix delete old-vpn --json          JSON result
+    ///     vortix delete old-vpn --yes --json    JSON result (--json and -q need --yes)
     #[command(visible_alias = "rm")]
     #[command(verbatim_doc_comment)]
     Delete {
@@ -340,10 +331,10 @@ pub enum Commands {
 
     /// Connect a profile when the computer starts
     ///
-    /// Installs a boot unit (systemd on Linux, launchd on macOS) that runs
-    /// `vortix up <PROFILE>` at every boot, from the next one on, retrying a
+    /// Installs a boot unit (systemd on Linux, launchd on macOS) that
+    /// connects the profile at every boot, from the next one on, retrying a
     /// failed attempt every 30 seconds. It applies the saved kill switch mode
-    /// like any connect. `off` removes the unit. Without an argument, shows
+    /// like any connect. off removes the unit. Without an argument, shows
     /// the current setting.
     ///
     /// EXAMPLES:
@@ -352,7 +343,7 @@ pub enum Commands {
     ///     sudo vortix autoconnect off          Stop connecting at boot
     #[command(verbatim_doc_comment)]
     Autoconnect {
-        /// Profile to connect at boot, or `off` (omit to show the current setting)
+        /// Profile to connect at boot, or off (omit to show the current setting)
         #[arg(value_hint = ValueHint::Other)]
         profile: Option<String>,
     },
@@ -365,7 +356,7 @@ pub enum Commands {
     #[command(verbatim_doc_comment)]
     Info,
 
-    /// Update a `cargo install` of vortix to the latest version from crates.io
+    /// Update vortix from crates.io, when it was installed with cargo install
     ///
     /// EXAMPLES:
     ///     vortix update
@@ -383,7 +374,7 @@ pub enum Commands {
     ///
     /// Per-process snapshot of open TCP/UDP sockets visible to the
     /// calling user. Useful for answering "is this traffic actually
-    /// going through the VPN tunnel?" — the `--vpn-only` flag filters
+    /// going through the VPN tunnel?" — --vpn-only filters
     /// to sockets bound to / routing via the active VPN interface.
     ///
     /// EXAMPLES:
@@ -410,7 +401,7 @@ pub enum Commands {
     ///     vortix completions fish > ~/.config/fish/completions/vortix.fish
     #[command(verbatim_doc_comment)]
     Completions {
-        /// Target shell: bash, zsh, fish, powershell
+        /// Target shell
         shell: clap_complete::Shell,
     },
 }
@@ -420,7 +411,7 @@ pub enum Commands {
 pub fn import_input(words: &[String]) -> Option<String> {
     match words {
         [path] => Some(path.clone()),
-        [first, server] if first.eq_ignore_ascii_case("netbird") => {
+        [first, server] if first.eq_ignore_ascii_case("netbird") && !server.trim().is_empty() => {
             Some(format!("{first} {server}"))
         }
         _ => None,
@@ -465,6 +456,12 @@ mod tests {
     }
 
     #[test]
+    fn a_zero_watch_interval_names_the_range_a_person_can_read() {
+        let error = Args::try_parse_from(["vortix", "status", "--interval", "0"]).unwrap_err();
+        assert!(error.to_string().contains("1..=86400"), "{error}");
+    }
+
+    #[test]
     fn cli_import_takes_netbird_and_a_server_as_typed() {
         let args = parse(&["vortix", "import", "netbird", "https://nb.example.com"]);
         let Some(Commands::Import { file }) = args.command else {
@@ -474,11 +471,16 @@ mod tests {
             super::import_input(&file).as_deref(),
             Some("netbird https://nb.example.com")
         );
-        let two_files = parse(&["vortix", "import", "a.conf", "b.conf"]);
+        let two_files = parse(&["vortix", "import", "a.conf", "b.conf", "c.conf"]);
         let Some(Commands::Import { file }) = two_files.command else {
             panic!("expected Import");
         };
         assert_eq!(super::import_input(&file), None);
+        assert_eq!(
+            super::import_input(&["netbird".into(), " ".into()]),
+            None,
+            "an empty server is not the app's"
+        );
     }
 
     #[test]
@@ -588,6 +590,21 @@ mod tests {
             !yes,
             "yes must default to false to keep current scripts unaffected"
         );
+    }
+
+    #[test]
+    fn cli_refuses_a_zero_or_unbounded_wait() {
+        for argv in [
+            &["vortix", "up", "corp", "--timeout", "0"][..],
+            &["vortix", "up", "corp", "--timeout", "18446744073709551615"],
+            &["vortix", "status", "--watch", "--interval", "0"],
+        ] {
+            assert_eq!(
+                parse_err(argv).kind(),
+                clap::error::ErrorKind::ValueValidation,
+                "{argv:?}"
+            );
+        }
     }
 
     #[test]

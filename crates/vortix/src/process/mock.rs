@@ -4,8 +4,8 @@
 //! expectations. Calls not matching any remaining expectation panic with a clear
 //! diagnostic. All invocations are recorded; tests can inspect via `invocations()`.
 //!
-//! For tests that don't care about subprocess behavior, `MockRunner::with_default_success()`
-//! returns a runner where every call succeeds with empty stdout/stderr.
+//! `MockRunner::with_default_success()` succeeds at every call no expectation
+//! matches; each expectation answers the first call it matches, in any order.
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
@@ -105,8 +105,8 @@ impl MockRunner {
         Self::default()
     }
 
-    /// Constructor: every call succeeds with empty output. Useful for tests that don't
-    /// care about subprocess specifics.
+    /// Constructor: every call succeeds with empty output, except one that
+    /// matches an expectation, which answers with it once.
     #[must_use]
     pub fn with_default_success() -> Self {
         let inner = Inner {
@@ -242,10 +242,17 @@ impl MockRunner {
         });
 
         if inner.default_success {
-            return Ok(ScriptedOutcome::Success {
-                stdout: Vec::new(),
-                stderr: Vec::new(),
-                exit_code: 0,
+            let scripted = inner
+                .expectations
+                .iter()
+                .position(|expectation| expectation.matcher.matches(spec));
+            return Ok(match scripted {
+                Some(index) => inner.expectations.remove(index).outcome,
+                None => ScriptedOutcome::Success {
+                    stdout: Vec::new(),
+                    stderr: Vec::new(),
+                    exit_code: 0,
+                },
             });
         }
 

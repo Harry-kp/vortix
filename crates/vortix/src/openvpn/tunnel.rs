@@ -20,8 +20,11 @@ use crate::tunnel::OperationId;
 use crate::tunnel::{TunnelError, TunnelExecutionContext, TunnelHandle, TunnelKindTag};
 use tracing::{debug, info, warn};
 
-use crate::openvpn::parser::{forbidden_effective_directive, parse_ovpn_conf};
-use crate::openvpn::push::{latest_completed_push_reply, PushReplySelectionError};
+use crate::openvpn::management::ManagementAuthError;
+use crate::openvpn::parser::{
+    credential_files, dns_setting, option_words, parse_ovpn_conf, parse_ovpn_file, DnsSetting,
+};
+use crate::openvpn::push::latest_completed_push_options;
 
 /// Quality of the DNS intent recovered from an `OpenVPN` session log.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,25 +57,16 @@ const OVPN_MGMT_SOCKET_TIMEOUT_MS: u64 = 5000;
 const MAX_PORTABLE_UNIX_SOCKET_PATH_BYTES: usize = 103;
 const MANAGED_CONFIG_MARKER: &str = "# managed-by: vortix openvpn custodian";
 
-#[derive(Debug, thiserror::Error)]
-#[error(
-    "OpenVPN `{directive}` directives are not allowed in managed profiles: Vortix never runs profile commands as root; migrate lifecycle automation to a global hook using an absolute executable plus argv"
-)]
-struct ManagedConfigViolation {
-    directive: String,
-}
-
 fn sanitize_managed_config(text: &str) -> Result<String, TunnelError> {
+    // The import checks, again: the file may have been edited since.
+    parse_ovpn_conf(text).map_err(|error| TunnelError::Subprocess(error.to_string()))?;
     let mut output = String::with_capacity(text.len());
     for line in text.split_inclusive('\n') {
-        validate_managed_line(line).map_err(|error| TunnelError::Subprocess(error.to_string()))?;
-        let directive = line.split(['#', ';']).next().unwrap_or_default();
-        let mut tokens = directive.split_whitespace();
-        let first = tokens.next().map(|value| value.trim_start_matches('-'));
-        let is_dns = matches!(first, Some(value) if value.eq_ignore_ascii_case("dhcp-option"))
-            && matches!(tokens.next(), Some(value) if value.eq_ignore_ascii_case("DNS")
-                || value.eq_ignore_ascii_case("DOMAIN")
-                || value.eq_ignore_ascii_case("DOMAIN-SEARCH"));
+        let words = option_words(line);
+        let mut tokens = words.iter().map(String::as_str);
+        let first = tokens.next().unwrap_or_default().trim_start_matches('-');
+        let is_dns =
+            first.eq_ignore_ascii_case("dns") || !matches!(dns_setting(first, tokens), Ok(None));
         if !is_dns {
             output.push_str(line);
         }
@@ -80,16 +74,44 @@ fn sanitize_managed_config(text: &str) -> Result<String, TunnelError> {
     Ok(output)
 }
 
-fn validate_managed_line(line: &str) -> Result<(), ManagedConfigViolation> {
-    if let Some(directive) = forbidden_effective_directive(line) {
-        return Err(ManagedConfigViolation { directive });
-    }
-    Ok(())
-}
-
 fn validate_managed_config(path: &Path) -> Result<String, TunnelError> {
     let body = std::fs::read_to_string(path)?;
-    sanitize_managed_config(&body)
+    let sanitized = sanitize_managed_config(&body)?;
+    // OpenVPN runs as root, so a profile could otherwise send any file to its server.
+    let cwd = std::env::current_dir()?;
+    let (uid, gid) = crate::config::owned_file::invoking_owner(path.parent().unwrap_or(&cwd))?;
+    for (directive, file) in credential_files(&body) {
+        let Ok(real) = std::fs::canonicalize(cwd.join(&file)) else {
+            continue; // OpenVPN reports a missing file itself.
+        };
+        if !user_can_read(&real, uid, gid) {
+            return Err(TunnelError::Subprocess(format!(
+                "This profile's `{directive}` line reads credentials from {}, which only root can read. Vortix runs OpenVPN as root, so that line could send a protected file to the VPN server: point it at a file you can read, or delete it, then import the profile again.",
+                file.display()
+            )));
+        }
+    }
+    Ok(sanitized)
+}
+
+/// Whether `uid`/`gid` may read `path` and search every directory above it,
+/// by mode bits; supplementary groups are not consulted, so a file shared only
+/// through one is refused.
+fn user_can_read(path: &Path, uid: u32, gid: u32) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    let allows = |path: &Path, bit: u32| {
+        std::fs::metadata(path).is_ok_and(|meta| {
+            let shift = if meta.uid() == uid {
+                6
+            } else if meta.gid() == gid {
+                3
+            } else {
+                0
+            };
+            (meta.mode() >> shift) & bit != 0
+        })
+    };
+    uid == 0 || allows(path, 0o4) && path.ancestors().skip(1).all(|dir| allows(dir, 0o1))
 }
 
 fn resolve_managed_endpoints(profile: &Profile, text: &str) -> Result<String, TunnelError> {
@@ -197,35 +219,6 @@ fn remove_stale_managed_configs(parent: &Path, profile: &Profile, keep: &Path) {
     }
 }
 
-/// Read the credentials bundle file written by the TUI/CLI auth flow
-///. Returns
-/// `Ok(Some((user, pass, otp)))` when the file exists and has the
-/// expected 3-line shape, `Ok(None)` when the file is absent
-/// (non-MFA connect path), `Err` when the file exists but is
-/// malformed.
-fn read_mgmt_credentials_bundle(path: &Path) -> std::io::Result<Option<(String, String, String)>> {
-    match std::fs::read_to_string(path) {
-        Ok(content) => {
-            let mut lines = content.lines();
-            let user = lines.next().unwrap_or("").to_string();
-            let pass = lines.next().unwrap_or("").to_string();
-            let otp = lines.next().unwrap_or("").to_string();
-            // Best-effort delete: keep the credentials surface tiny.
-            // If delete fails the startup scrub catches the residue.
-            let _ = std::fs::remove_file(path);
-            if user.is_empty() || pass.is_empty() || otp.is_empty() {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "mgmt credentials bundle: empty field(s)",
-                ));
-            }
-            Ok(Some((user, pass, otp)))
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
-    }
-}
-
 /// Adapt the shared bounded management driver to the tunnel
 /// error vocabulary. A non-empty answer selects the supported SCRV1 static
 /// challenge; every other interactive challenge remains fail-closed.
@@ -239,17 +232,16 @@ fn drive_mgmt_auth(
     let challenge =
         (!answer.is_empty()).then_some(crate::openvpn::routes::OpenVpnChallengeKind::Static);
     crate::openvpn::management::authenticate(stream, user, pass, answer, challenge, timeout)
-        .map_err(|error| match error {
-            crate::openvpn::management::ManagementAuthError::AuthenticationRejected
-            | crate::openvpn::management::ManagementAuthError::UnsupportedChallenge
-            | crate::openvpn::management::ManagementAuthError::InvalidCredentials => {
-                TunnelError::AuthFailed(error.to_string())
-            }
-            crate::openvpn::management::ManagementAuthError::DaemonExited => {
-                TunnelError::DaemonExited(error.to_string())
-            }
-            _ => TunnelError::Subprocess(error.to_string()),
-        })
+        .map_err(management_error)
+}
+
+/// Only a server rejection is `AuthFailed`: it is what clears saved credentials.
+fn management_error(error: ManagementAuthError) -> TunnelError {
+    match error {
+        ManagementAuthError::AuthenticationRejected => TunnelError::AuthFailed(String::new()),
+        ManagementAuthError::DaemonExited => TunnelError::DaemonExited(error.to_string()),
+        _ => TunnelError::Subprocess(error.to_string()),
+    }
 }
 
 /// Wait for openvpn to create the management unix socket. Returns
@@ -452,7 +444,7 @@ impl OvpnTunnel {
         if let Some(generation) = self.generation {
             if generation == 0 {
                 return Err(TunnelError::Other(
-                    "canonical OpenVPN generation must be non-zero".into(),
+                    "OpenVPN connection number must be non-zero".into(),
                 ));
             }
             ownership_id.generation = generation;
@@ -467,23 +459,19 @@ impl OvpnTunnel {
         &self,
         profile: &Profile,
     ) -> Result<OvpnDnsEvidence, TunnelError> {
-        let profile_text = std::fs::read_to_string(&profile.config_path).map_err(|error| {
-            TunnelError::Subprocess(format!("read OpenVPN profile for DNS intent: {error}"))
-        })?;
-        let configured = parse_ovpn_conf(&profile_text)
-            .map_err(|error| TunnelError::Subprocess(format!("parse OpenVPN DNS intent: {error}")))?
-            .dns_request();
+        let parsed = parse_ovpn_file(&profile.config_path)
+            .map_err(|error| TunnelError::Subprocess(format!("OpenVPN profile DNS: {error}")))?;
         let log_path = self.runtime_log_path(profile);
-        let log = match std::fs::read_to_string(&log_path) {
+        let log = match read_log(&log_path) {
             Ok(log) => log,
             Err(error) => {
                 return Ok(OvpnDnsEvidence::Unavailable {
-                    configured,
+                    configured: parsed.dns_request(),
                     reason: format!("read {}: {error}", log_path.display()),
                 });
             }
         };
-        Ok(pushed_dns_evidence(configured, &log))
+        Ok(pushed_dns_evidence(&parsed, &log))
     }
 
     fn runtime_log_path(&self, profile: &Profile) -> PathBuf {
@@ -494,23 +482,18 @@ impl OvpnTunnel {
         &self,
         profile: &Profile,
     ) -> Result<OvpnRuntimeEvidence, TunnelError> {
-        let profile_text = std::fs::read_to_string(&profile.config_path).map_err(|error| {
-            TunnelError::Subprocess(format!("read OpenVPN profile runtime intent: {error}"))
-        })?;
-        let parsed = parse_ovpn_conf(&profile_text).map_err(|error| {
-            TunnelError::Subprocess(format!("parse OpenVPN runtime intent: {error}"))
-        })?;
+        let parsed = parse_ovpn_file(&profile.config_path)
+            .map_err(|error| TunnelError::Subprocess(format!("OpenVPN profile: {error}")))?;
         let log_path = self.runtime_log_path(profile);
-        let log = std::fs::read_to_string(&log_path).map_err(|error| {
+        let log = read_log(&log_path).map_err(|error| {
             TunnelError::Subprocess(format!(
-                "read OpenVPN runtime evidence from {}: {error}",
+                "read the OpenVPN log {}: {error}",
                 log_path.display()
             ))
         })?;
-        let dns = pushed_dns_evidence(parsed.dns_request(), &log);
-        let routes = crate::openvpn::push::openvpn_route_evidence(&parsed, &log, false).map_err(
-            |error| TunnelError::Subprocess(format!("validate OpenVPN route evidence: {error}")),
-        )?;
+        let dns = pushed_dns_evidence(&parsed, &log);
+        let routes = crate::openvpn::push::openvpn_route_evidence(&parsed, &log, false)
+            .map_err(|error| TunnelError::Subprocess(format!("check OpenVPN routes: {error}")))?;
         Ok(OvpnRuntimeEvidence { dns, routes })
     }
 
@@ -527,16 +510,6 @@ impl OvpnTunnel {
             .join(crate::config::openvpn_credentials::auth_file_name(
                 profile_id,
             ))
-    }
-
-    /// Path used by the static-challenge SCRV1 envelope. The connect path writes the
-    /// envelope to this sibling of the canonical auth file, hands it
-    /// to openvpn via `--auth-user-pass`, and deletes it immediately
-    /// after the daemon fork returns — keeping the canonical
-    /// `<safe>.auth` plain at all times, with no race window for the
-    /// async TUI worker thread to lose against.
-    fn scrv1_auth_path(&self, profile_id: &str) -> PathBuf {
-        self.auth_dir.join(format!("{profile_id}.scrv1.auth"))
     }
 
     fn management_socket_path(&self, profile_id: &str) -> PathBuf {
@@ -563,10 +536,6 @@ impl OvpnTunnel {
 
     fn existing_auth_path(&self, profile: &Profile) -> Option<PathBuf> {
         existing_artifact(profile, |key| self.auth_path(key))
-    }
-
-    fn existing_scrv1_auth_path(&self, profile: &Profile) -> Option<PathBuf> {
-        existing_artifact(profile, |key| self.scrv1_auth_path(key))
     }
 }
 
@@ -638,6 +607,17 @@ pub(crate) fn parse_kernel_interface(log: &str) -> Option<String> {
     None
 }
 
+/// [`parse_kernel_interface`] of the log at `path`, read only up to the line
+/// that names the device: a long session at a high `--verb` writes megabytes,
+/// and the scanner asks every second.
+pub(crate) fn log_kernel_interface(path: &std::path::Path) -> Option<String> {
+    use std::io::BufRead as _;
+    std::io::BufReader::new(std::fs::File::open(path).ok()?)
+        .split(b'\n')
+        .map_while(Result::ok)
+        .find_map(|line| parse_kernel_interface(&String::from_utf8_lossy(&line)))
+}
+
 fn poll_log_until_ready(
     log_path: &std::path::Path,
     pid_path: &std::path::Path,
@@ -659,13 +639,8 @@ fn poll_log_until_ready(
         if start.elapsed() > Duration::from_secs(OVPN_HEALTH_CHECK_DELAY_SECS) {
             if let Ok(content) = std::fs::read_to_string(pid_path) {
                 if let Ok(pid) = content.trim().parse::<u32>() {
-                    let alive = crate::process::run(CommandSpec::oneshot(
-                        "kill",
-                        vec!["-0".into(), pid.to_string()],
-                    ))
-                    .is_ok_and(|o| o.success());
-                    if !alive {
-                        let log = std::fs::read_to_string(log_path).unwrap_or_default();
+                    if !crate::process::is_running(pid) {
+                        let log = read_log(log_path).unwrap_or_default();
                         let last_lines = tail_lines(&log, OVPN_ERROR_LOG_TAIL_LINES);
                         return Err(TunnelError::DaemonExited(format!(
                             "OpenVPN daemon exited:\n{last_lines}"
@@ -673,15 +648,14 @@ fn poll_log_until_ready(
                     }
                 }
             } else if start.elapsed() > Duration::from_secs(OVPN_PID_FILE_TIMEOUT_SECS) {
-                let log = std::fs::read_to_string(log_path)
-                    .unwrap_or_else(|_| "No log output".to_string());
+                let log = read_log(log_path).unwrap_or_else(|_| "No log output".to_string());
                 return Err(TunnelError::DaemonExited(format!(
                     "OpenVPN: no PID file. Log:\n{log}"
                 )));
             }
         }
 
-        if let Ok(log_content) = std::fs::read_to_string(log_path) {
+        if let Ok(log_content) = read_log(log_path) {
             if log_content.contains(OVPN_LOG_SUCCESS) {
                 let pid = std::fs::read_to_string(pid_path)
                     .ok()
@@ -702,7 +676,15 @@ fn poll_log_until_ready(
                         .find(|l| l.contains(pattern))
                         .unwrap_or(pattern);
                     if pattern == &"AUTH_FAILED" {
-                        return Err(TunnelError::AuthFailed(error_line.to_string()));
+                        let reason = error_line
+                            .split_once("AUTH_FAILED")
+                            .map_or("", |(_, reason)| reason.trim_start_matches(',').trim());
+                        if let Some(error) =
+                            crate::openvpn::management::refusal_not_rejection(reason)
+                        {
+                            return Err(TunnelError::Subprocess(error.to_string()));
+                        }
+                        return Err(TunnelError::AuthFailed(reason.to_string()));
                     }
                     return Err(TunnelError::DaemonExited(format!("OpenVPN: {error_line}")));
                 }
@@ -723,7 +705,20 @@ fn build_ovpn_args(
     log_path: &std::path::Path,
     verbosity: &str,
 ) -> Vec<String> {
-    let mut args = vec![
+    // Before `--config`: the first matching filter wins, so a profile's
+    // `pull-filter accept` cannot hand DNS back to OpenVPN.
+    let mut args = Vec::new();
+    for option in [
+        "dhcp-option DNS",
+        "dhcp-option DOMAIN",
+        "dhcp-option DOMAIN-SEARCH",
+        "dns",
+    ] {
+        args.push("--pull-filter".to_string());
+        args.push("ignore".to_string());
+        args.push(option.to_string());
+    }
+    args.extend([
         "--config".to_string(),
         config_path.to_string_lossy().into_owned(),
         "--writepid".to_string(),
@@ -736,18 +731,7 @@ fn build_ovpn_args(
         // harmless: the topology transaction installs the authenticated
         // route evidence after conflict admission succeeds.
         "--route-noexec".to_string(),
-    ];
-
-    for option in [
-        "dhcp-option DNS",
-        "dhcp-option DOMAIN",
-        "dhcp-option DOMAIN-SEARCH",
-    ] {
-        args.push("--pull-filter".to_string());
-        args.push("ignore".to_string());
-        args.push(option.to_string());
-    }
-
+    ]);
     args
 }
 
@@ -778,82 +762,65 @@ fn privileged_openvpn_command(program: &Path, args: Vec<String>) -> CommandSpec 
     command
 }
 
+/// The daemon's log: it holds whatever bytes `OpenVPN` was given, not only UTF-8.
+fn read_log(path: &Path) -> std::io::Result<String> {
+    Ok(String::from_utf8_lossy(&std::fs::read(path)?).into_owned())
+}
+
 fn tail_lines(content: &str, n: usize) -> String {
     let lines: Vec<&str> = content.lines().collect();
     let start = lines.len().saturating_sub(n);
     lines[start..].join("\n")
 }
 
-fn process_exists(pid: u32) -> bool {
-    let Ok(pid) = libc::pid_t::try_from(pid) else {
-        return true;
-    };
-    // SAFETY: signal zero only probes existence/permission.
-    #[allow(unsafe_code)]
-    let status = unsafe { libc::kill(pid, 0) };
-    status == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
-}
-
 /// Parse DNS options from the latest completed `OpenVPN` negotiation.
 /// Missing, incomplete, or malformed runtime evidence is never interpreted
 /// as an authoritative empty request. The corresponding options are filtered
 /// from `OpenVPN` itself, so this is intent capture only.
-fn pushed_dns_evidence(mut request: crate::control::dns::DnsRequest, log: &str) -> OvpnDnsEvidence {
-    let push_reply = match latest_completed_push_reply(log) {
+fn pushed_dns_evidence(
+    parsed: &crate::openvpn::parser::OvpnParsedProfile,
+    log: &str,
+) -> OvpnDnsEvidence {
+    let mut request = parsed.dns_request();
+    let push_reply = match latest_completed_push_options(parsed, log) {
         Ok(Some(push_reply)) => push_reply,
         Ok(None) => return OvpnDnsEvidence::ExplicitlyEmpty(request),
-        Err(PushReplySelectionError::NoCompletedNegotiation) => {
+        Err(error) => {
             return OvpnDnsEvidence::Unavailable {
                 configured: request,
-                reason: "OpenVPN log has no completed negotiation marker".into(),
-            };
-        }
-        Err(PushReplySelectionError::NewerIncompleteNegotiation) => {
-            return OvpnDnsEvidence::Unavailable {
-                configured: request,
-                reason: "OpenVPN log contains a newer incomplete negotiation".into(),
+                reason: error.to_string(),
             };
         }
     };
     let mut observed = false;
-    for option in push_reply.split(',') {
-        let option = option.trim().trim_matches('\'');
-        let mut tokens = option.split_whitespace();
-        if !matches!(tokens.next(), Some(prefix) if prefix.eq_ignore_ascii_case("dhcp-option")) {
-            continue;
-        }
-        match tokens.next() {
-            Some(kind) if kind.eq_ignore_ascii_case("DNS") => {
-                let Some(server) = tokens.next().and_then(|value| value.parse().ok()) else {
-                    return OvpnDnsEvidence::Unavailable {
-                        configured: request,
-                        reason: "OpenVPN PUSH_REPLY contained malformed DNS evidence".into(),
-                    };
+    for option in push_reply {
+        let words = crate::openvpn::parser::option_words(option);
+        let mut tokens = words.iter().map(String::as_str);
+        let directive = tokens.next().unwrap_or_default();
+        match dns_setting(directive, tokens) {
+            Err(()) => {
+                return OvpnDnsEvidence::Unavailable {
+                    configured: request,
+                    reason: "OpenVPN PUSH_REPLY contained malformed DNS options".into(),
                 };
-                observed = true;
-                if !request.servers.contains(&server) {
-                    request.servers.push(server);
-                }
             }
-            Some(kind)
-                if kind.eq_ignore_ascii_case("DOMAIN")
-                    || kind.eq_ignore_ascii_case("DOMAIN-SEARCH") =>
-            {
-                let domains = tokens.collect::<Vec<_>>();
-                if domains.is_empty() {
-                    return OvpnDnsEvidence::Unavailable {
-                        configured: request,
-                        reason: "OpenVPN PUSH_REPLY contained malformed domain evidence".into(),
-                    };
-                }
+            Ok(Some(DnsSetting::Servers(servers))) => {
                 observed = true;
-                for domain in domains {
-                    if !request.search_domains.iter().any(|item| item == domain) {
-                        request.search_domains.push(domain.to_string());
+                for server in servers {
+                    if !request.servers.contains(&server) {
+                        request.servers.push(server);
                     }
                 }
             }
-            _ => {}
+            Ok(Some(DnsSetting::Domains(domains))) => {
+                observed = true;
+                for domain in domains {
+                    if !request.search_domains.contains(&domain) {
+                        request.search_domains.push(domain);
+                    }
+                }
+            }
+            Ok(None) => {}
         }
     }
     if observed {
@@ -883,34 +850,7 @@ impl OvpnTunnel {
             crate::config::owned_file::create_user_dir(parent)?;
         }
 
-        // Refuse double-up: if the pidfile records a live daemon, a second
-        // spawn would orphan it (--writepid last-write-wins clobbers the
-        // record `down` uses for teardown). Dead-pid files fall through to
-        // the stale cleanup below.
-        if let Ok(content) = std::fs::read_to_string(&pid_path) {
-            if let Some(existing_pid) = content
-                .trim()
-                .parse::<u32>()
-                .ok()
-                .and_then(|p| libc::pid_t::try_from(p).ok())
-            {
-                // SAFETY: kill(pid, 0) is a pure existence probe — no signal
-                // delivered, no buffers. Same invariant analysis as the
-                // SIGTERM teardown below. EPERM means the process exists but
-                // is owned elsewhere — treat as alive (refuse the spawn).
-                #[allow(unsafe_code)]
-                let rc = unsafe { libc::kill(existing_pid, 0) };
-                let alive =
-                    rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
-                if alive {
-                    return Err(TunnelError::Subprocess(format!(
-                        "OpenVPN for '{}' is already running (pid {existing_pid}) — \
-                         disconnect it first with `vortix down`",
-                        profile.display_name
-                    )));
-                }
-            }
-        }
+        refuse_double_up(&profile.id, &profile.display_name)?;
 
         // Stale-file cleanup from any previous run. The log is replaced, not
         // removed: created here as the user, so the root daemon's `--log`
@@ -936,18 +876,10 @@ impl OvpnTunnel {
             "ovpn.up: DNS mutation suppressed for coordinator-owned policy"
         );
 
-        // #191: if the
-        // credentials bundle file is present, this is a
-        // static-challenge connect. Read user/pass/otp out of the
-        // bundle (the file is consumed/deleted on read), spawn
-        // openvpn with `--management <sock> unix --management-hold
-        // --management-query-passwords --daemon`, and drive the auth
-        // dance over the socket on a worker thread while
-        // run_to_output waits for the parent to daemonize.
-        //
-        // Non-MFA profiles take the existing --auth-user-pass file
-        // path unchanged.
-        let service_creds = self
+        // A static-challenge connect gets its credentials in memory and
+        // answers OpenVPN over the management socket; every other profile
+        // uses `--auth-user-pass <file>`.
+        let mgmt_creds = self
             .static_challenge_credentials
             .as_ref()
             .map(|slot| {
@@ -965,25 +897,6 @@ impl OvpnTunnel {
                     })
             })
             .transpose()?;
-        let bundle_path = service_creds
-            .is_none()
-            .then(|| self.existing_scrv1_auth_path(profile))
-            .flatten();
-        let file_creds = if let Some(p) = &bundle_path {
-            read_mgmt_credentials_bundle(p)
-                .map_err(|e| TunnelError::Subprocess(format!("mgmt creds bundle: {e}")))?
-        } else {
-            None
-        };
-        let mgmt_creds = service_creds.or_else(|| {
-            file_creds.map(|(username, password, answer)| {
-                OpenVpnStaticChallengeCredentials::new(
-                    username,
-                    password,
-                    Secret::new(answer.into_bytes()),
-                )
-            })
-        });
 
         let mgmt_sock_path = if mgmt_creds.is_some() {
             let path = self.management_socket_path(artifact_key);
@@ -1025,7 +938,7 @@ impl OvpnTunnel {
             Ok(handshake) => handshake,
             Err(error) => {
                 let _ = std::fs::remove_file(&effective_config);
-                return Err(TunnelError::Subprocess(format!("openvpn custody: {error}")));
+                return Err(TunnelError::Subprocess(format!("start OpenVPN: {error}")));
             }
         };
 
@@ -1100,7 +1013,7 @@ impl OvpnTunnel {
                 }
                 OvpnDnsEvidence::Unavailable { reason, .. } => {
                     return Err(TunnelError::DaemonExited(format!(
-                        "OpenVPN connected but DNS negotiation evidence is unavailable: {reason}"
+                        "OpenVPN connected but the DNS it negotiated is unknown: {reason}"
                     )));
                 }
             };
@@ -1152,14 +1065,28 @@ impl OvpnTunnel {
         // Compatibility state without an authenticated receipt is
         // observation-only. Never signal a bare PID or substring match: PID
         // reuse and command-line collisions can target an unrelated process.
-        if handle.pid.is_some_and(process_exists) {
+        if handle.pid.is_some_and(crate::process::is_running) {
             return Err(TunnelError::Subprocess(
-                "OpenVPN process is live but no authenticated Vortix ownership receipt exists; refusing ambiguous PID teardown"
+                "an OpenVPN process is running but Vortix has no record that it started it, so it is not stopped"
                     .into(),
             ));
         }
         self.cleanup_run_artifacts(handle);
         Ok(())
+    }
+}
+
+/// A second daemon for a running profile would truncate its log and
+/// clobber its run files; only a live custodian says one runs, since the pid
+/// file outlives a crash or a reboot and its pid may since belong to anything.
+fn refuse_double_up(profile_id: &ProfileId, display_name: &str) -> Result<(), TunnelError> {
+    match crate::process::custodian::running(profile_id) {
+        Some(custody) => Err(TunnelError::Subprocess(format!(
+            "OpenVPN for '{display_name}' is already running (pid {}) — \
+             disconnect it first with `vortix down`",
+            custody.pid
+        ))),
+        None => Ok(()),
     }
 }
 
@@ -1179,6 +1106,7 @@ fn cleanup_startup_failure(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::openvpn::parser::parse_ovpn_conf;
 
     fn managed_config(
         profile: &Profile,
@@ -1190,6 +1118,64 @@ mod tests {
     fn test_tunnel(run_dir: PathBuf) -> OvpnTunnel {
         let auth_dir = run_dir.join("auth");
         OvpnTunnel::new(run_dir, auth_dir, DEFAULT_OVPN_VERBOSITY, 30)
+    }
+
+    #[test]
+    fn credential_files_only_root_can_read_are_refused() {
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+        // The per-user temp dir is closed to others; /tmp is open to all.
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let file = dir.path().join("creds.txt");
+        std::fs::write(&file, "user\npass\n").unwrap();
+        let meta = std::fs::metadata(&file).unwrap();
+        let (me, my_group, stranger) = (meta.uid(), meta.gid(), meta.uid() + 1);
+        let chmod = |mode| std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode));
+
+        chmod(0o600).unwrap();
+        assert!(user_can_read(&file, me, my_group));
+        assert!(!user_can_read(&file, stranger, my_group + 1));
+        assert!(user_can_read(&file, 0, 0));
+        chmod(0o044).unwrap();
+        assert!(
+            !user_can_read(&file, me, my_group),
+            "owner bits decide for the owner"
+        );
+        chmod(0o604).unwrap();
+        let set_dir =
+            |mode| std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(mode));
+        set_dir(0o711).unwrap();
+        assert!(user_can_read(&file, stranger, my_group + 1));
+        chmod(0o640).unwrap();
+        assert!(user_can_read(&file, stranger, my_group));
+        assert!(!user_can_read(&file, stranger, my_group + 1));
+        chmod(0o604).unwrap();
+        set_dir(0o700).unwrap();
+        assert!(
+            !user_can_read(&file, stranger, my_group + 1),
+            "a closed directory hides it"
+        );
+
+        // Root without sudo reads as root, so the refusal below cannot happen (CI containers).
+        if crate::platform::is_root() {
+            return;
+        }
+        let root_only = ["/etc/shadow", "/etc/master.passwd"]
+            .into_iter()
+            .find(|path| Path::new(path).exists())
+            .unwrap();
+        let profile = dir.path().join("p.ovpn");
+        std::fs::write(&profile, format!("client\nauth-user-pass {root_only}\n")).unwrap();
+        let error = validate_managed_config(&profile).unwrap_err().to_string();
+        assert!(
+            error.contains(root_only) && error.contains("only root can read"),
+            "{error}"
+        );
+        std::fs::write(
+            &profile,
+            format!("client\nauth-user-pass {}\n", file.display()),
+        )
+        .unwrap();
+        assert!(validate_managed_config(&profile).is_ok());
     }
 
     #[test]
@@ -1266,10 +1252,6 @@ mod tests {
         assert_ne!(tunnel.pid_path(&first), tunnel.pid_path(&second));
         assert_ne!(tunnel.log_path(&first), tunnel.log_path(&second));
         assert_ne!(tunnel.auth_path(&first), tunnel.auth_path(&second));
-        assert_ne!(
-            tunnel.scrv1_auth_path(&first),
-            tunnel.scrv1_auth_path(&second)
-        );
         assert_ne!(
             tunnel.management_socket_path(&first),
             tunnel.management_socket_path(&second)
@@ -1358,6 +1340,18 @@ mod tests {
         assert_eq!(parse_kernel_interface(log), Some("tun3".to_string()));
     }
 
+    /// The device line is near the top; what follows (megabytes at a high
+    /// `--verb`, not always UTF-8) is never needed.
+    #[test]
+    fn log_kernel_interface_stops_at_the_device_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vpn.log");
+        let mut log = b"Opened utun device utun7\n".to_vec();
+        log.extend_from_slice(&[0xff, 0xfe, b'\n']);
+        std::fs::write(&path, log).unwrap();
+        assert_eq!(log_kernel_interface(&path), Some("utun7".to_string()));
+    }
+
     #[test]
     fn parse_kernel_interface_returns_none_for_empty_log() {
         assert_eq!(parse_kernel_interface(""), None);
@@ -1396,11 +1390,15 @@ mod tests {
             args.iter()
                 .filter(|arg| arg.as_str() == "--pull-filter")
                 .count(),
-            3
+            4
         );
         assert!(args
             .windows(3)
             .any(|window| { window == ["--pull-filter", "ignore", "dhcp-option DOMAIN-SEARCH"] }));
+        assert!(args
+            .windows(3)
+            .any(|window| window == ["--pull-filter", "ignore", "dns"]));
+        assert!(pf_idx < args.iter().position(|arg| arg == "--config").unwrap());
         assert!(!args.iter().any(|arg| arg == "--daemon"));
         assert!(args.iter().any(|arg| arg == "--route-noexec"));
     }
@@ -1432,9 +1430,9 @@ mod tests {
 
     #[test]
     fn managed_config_strips_local_dns_but_preserves_other_options() {
-        let input = "client\ndhcp-option DNS 1.1.1.1\ndhcp-option DOMAIN corp.example\ndhcp-option NTP 10.0.0.1\nremote vpn.example 1194\n";
+        let input = "client\ndhcp-option DNS 1.1.1.1\n\\ \"dhcp-option\" DNS 9.9.9.9\ndhcp-option DOMAIN corp.example\ndhcp-option NTP 10.0.0.1\nremote vpn.example 1194\n";
         let output = sanitize_managed_config(input).unwrap();
-        assert!(!output.contains("dhcp-option DNS"));
+        assert!(!output.contains("DNS"), "{output}");
         assert!(!output.contains("dhcp-option DOMAIN"));
         assert!(output.contains("dhcp-option NTP 10.0.0.1"));
         assert!(output.contains("remote vpn.example 1194"));
@@ -1605,6 +1603,62 @@ mod tests {
         assert_eq!(sanitize_managed_config(safe).unwrap(), safe);
     }
 
+    /// The profile is read again at every connect and may have been edited
+    /// since import: a line that makes root `OpenVPN` write a file, or
+    /// redirects its log away from Vortix's, is refused then too.
+    #[test]
+    fn managed_config_rejects_file_writing_directives_edited_in_after_import() {
+        for directive in [
+            "status /etc/passwd",
+            "log-append /var/log/x",
+            "writepid /etc/shadow",
+            "management /etc/sudoers unix",
+            "setenv opt replay-persist /etc/hosts",
+        ] {
+            let error = sanitize_managed_config(&format!("client\n{directive}\nremote vpn 1194\n"))
+                .expect_err("root OpenVPN must not write a profile-chosen file");
+            assert!(
+                error.to_string().contains("delete that line"),
+                "{directive}: {error}"
+            );
+        }
+    }
+
+    /// `OpenVPN` logs bytes it got from the server or the system as they came;
+    /// one that is not UTF-8 must not hide the success line or the pushed DNS.
+    #[test]
+    fn a_log_line_that_is_not_utf8_does_not_hide_the_connect() {
+        let temp = tempfile::tempdir().unwrap();
+        let (log, pid) = (temp.path().join("corp.log"), temp.path().join("corp.pid"));
+        std::fs::write(&pid, std::process::id().to_string()).unwrap();
+        let mut bytes = b"VERIFY OK: depth=0, CN=M\xfcller\n".to_vec();
+        bytes.extend_from_slice(
+            b"PUSH: Received control message: 'PUSH_REPLY,dhcp-option DNS 10.8.0.1'\n",
+        );
+        bytes.extend_from_slice(b"Opened utun device utun7\nInitialization Sequence Completed\n");
+        std::fs::write(&log, &bytes).unwrap();
+        let (_, iface) = poll_log_until_ready(&log, &pid, Duration::from_secs(1), None).unwrap();
+        assert_eq!(iface.as_deref(), Some("utun7"));
+        assert!(!matches!(
+            pushed_dns_evidence(
+                &crate::openvpn::parser::OvpnParsedProfile::default(),
+                &read_log(&log).unwrap()
+            ),
+            OvpnDnsEvidence::Unavailable { .. }
+        ));
+    }
+
+    /// The pid file lives in the config dir and outlives a reboot or a crash;
+    /// a pid reused since by another process is not a running `OpenVPN`.
+    #[test]
+    fn a_stale_pid_file_does_not_refuse_a_connect() {
+        let temp = tempfile::tempdir().unwrap();
+        let pid = temp.path().join("corp.pid");
+        std::fs::write(&pid, std::process::id().to_string()).unwrap();
+        let id = ProfileId::generate().unwrap();
+        refuse_double_up(&id, "corp").unwrap();
+    }
+
     #[test]
     fn nested_daemon_escape_is_rejected_at_the_include_boundary() {
         let error = sanitize_managed_config("client\nconfig nested-daemon.ovpn\n")
@@ -1615,7 +1669,7 @@ mod tests {
     #[test]
     fn pushed_dns_is_captured_without_platform_mutation() {
         let evidence = pushed_dns_evidence(
-            crate::control::dns::DnsRequest::default(),
+            &crate::openvpn::parser::OvpnParsedProfile::default(),
             "PUSH: Received control message: 'PUSH_REPLY,redirect-gateway def1,dhcp-option DNS 10.8.0.1,dhcp-option DOMAIN corp.example'\nInitialization Sequence Completed\n",
         );
         let OvpnDnsEvidence::Observed(request) = evidence else {
@@ -1641,7 +1695,7 @@ mod tests {
         );
         std::fs::write(
             temp.path().join(format!("{}.log", profile.id)),
-            "PUSH_REPLY,dhcp-option DNS 10.8.0.1,dhcp-option DOMAIN corp.example\nInitialization Sequence Completed\n",
+            "PUSH: Received control message: 'PUSH_REPLY,dhcp-option DNS 10.8.0.1,dhcp-option DOMAIN corp.example\nInitialization Sequence Completed\n",
         )
         .unwrap();
         let evidence = test_tunnel(temp.path().to_path_buf())
@@ -1672,7 +1726,7 @@ mod tests {
         std::fs::write(
             temp.path().join(format!("{}.log", profile.id)),
             "UDPv4 link remote: [AF_INET]198.51.100.7:1194\n\
-             PUSH_REPLY,redirect-gateway def1 bypass-dhcp,dhcp-option DNS 1.1.1.1\n\
+             PUSH: Received control message: 'PUSH_REPLY,redirect-gateway def1 bypass-dhcp,dhcp-option DNS 1.1.1.1\n\
              Initialization Sequence Completed\n",
         )
         .unwrap();
@@ -1691,13 +1745,14 @@ mod tests {
 
     #[test]
     fn completed_negotiation_without_pushed_dns_is_explicitly_empty() {
-        let configured = crate::control::dns::DnsRequest {
-            servers: vec!["1.1.1.1".parse().unwrap()],
-            search_domains: Vec::new(),
+        let parsed = crate::openvpn::parser::OvpnParsedProfile {
+            dns_servers: vec!["1.1.1.1".parse().unwrap()],
+            ..Default::default()
         };
+        let configured = parsed.dns_request();
         let evidence = pushed_dns_evidence(
-            configured.clone(),
-            "PUSH_REPLY,redirect-gateway def1,ping 10\nInitialization Sequence Completed\n",
+            &parsed,
+            "PUSH: Received control message: 'PUSH_REPLY,redirect-gateway def1,ping 10\nInitialization Sequence Completed\n",
         );
         assert_eq!(evidence, OvpnDnsEvidence::ExplicitlyEmpty(configured));
     }
@@ -1706,8 +1761,8 @@ mod tests {
     fn truncated_negotiation_is_unavailable_not_explicitly_empty() {
         let configured = crate::control::dns::DnsRequest::default();
         let evidence = pushed_dns_evidence(
-            configured.clone(),
-            "PUSH_REPLY,redirect-gateway def1,dhcp-option DNS 10.8.0.1\n",
+            &crate::openvpn::parser::OvpnParsedProfile::default(),
+            "PUSH: Received control message: 'PUSH_REPLY,redirect-gateway def1,dhcp-option DNS 10.8.0.1\n",
         );
         assert!(matches!(
             evidence,
@@ -1721,8 +1776,8 @@ mod tests {
     #[test]
     fn newer_incomplete_negotiation_does_not_reuse_old_pushed_dns() {
         let evidence = pushed_dns_evidence(
-            crate::control::dns::DnsRequest::default(),
-            "PUSH_REPLY,dhcp-option DNS 10.8.0.1\nInitialization Sequence Completed\nPUSH_REPLY,redirect-gateway def1\n",
+            &crate::openvpn::parser::OvpnParsedProfile::default(),
+            "PUSH: Received control message: 'PUSH_REPLY,dhcp-option DNS 10.8.0.1\nInitialization Sequence Completed\nPUSH: Received control message: 'PUSH_REPLY,redirect-gateway def1\n",
         );
         assert!(matches!(evidence, OvpnDnsEvidence::Unavailable { .. }));
     }
@@ -1730,8 +1785,8 @@ mod tests {
     #[test]
     fn latest_completed_negotiation_replaces_older_pushed_dns() {
         let evidence = pushed_dns_evidence(
-            crate::control::dns::DnsRequest::default(),
-            "PUSH_REPLY,dhcp-option DNS 10.8.0.1\nInitialization Sequence Completed\nPUSH_REPLY,dhcp-option DNS 10.9.0.1\nInitialization Sequence Completed\n",
+            &crate::openvpn::parser::OvpnParsedProfile::default(),
+            "PUSH: Received control message: 'PUSH_REPLY,dhcp-option DNS 10.8.0.1\nInitialization Sequence Completed\nPUSH: Received control message: 'PUSH_REPLY,dhcp-option DNS 10.9.0.1\nInitialization Sequence Completed\n",
         );
         let OvpnDnsEvidence::Observed(request) = evidence else {
             panic!("latest completed negotiation must be observed");
@@ -1744,10 +1799,9 @@ mod tests {
 
     #[test]
     fn malformed_pushed_dns_is_unavailable_not_explicitly_empty() {
-        let configured = crate::control::dns::DnsRequest::default();
         let evidence = pushed_dns_evidence(
-            configured,
-            "PUSH_REPLY,dhcp-option DNS not-an-address\nInitialization Sequence Completed\n",
+            &crate::openvpn::parser::OvpnParsedProfile::default(),
+            "PUSH: Received control message: 'PUSH_REPLY,dhcp-option DNS not-an-address\nInitialization Sequence Completed\n",
         );
         assert!(matches!(evidence, OvpnDnsEvidence::Unavailable { .. }));
     }
@@ -1772,5 +1826,145 @@ mod tests {
             OvpnDnsEvidence::Unavailable { configured, .. }
                 if configured.servers == vec!["1.1.1.1".parse::<std::net::IpAddr>().unwrap()]
         ));
+    }
+    #[test]
+    fn route_nopull_and_pull_filter_drop_pushed_dns() {
+        let log = "PUSH: Received control message: 'PUSH_REPLY,dhcp-option DNS 10.8.0.1,dhcp-option DOMAIN corp.example\nInitialization Sequence Completed\n";
+        for profile in [
+            "client\nroute-nopull\n",
+            "client\npull-filter ignore \"dhcp-option\"\n",
+        ] {
+            let parsed = parse_ovpn_conf(profile).unwrap();
+            assert_eq!(
+                pushed_dns_evidence(&parsed, log),
+                OvpnDnsEvidence::ExplicitlyEmpty(crate::control::dns::DnsRequest::default())
+            );
+        }
+    }
+    #[test]
+    fn pushed_dns_in_another_case_is_ignored_like_openvpn_does() {
+        let log = "PUSH: Received control message: 'PUSH_REPLY,dhcp-option dns 10.8.0.1,DHCP-OPTION DNS 10.8.0.2'\nInitialization Sequence Completed\n";
+        assert_eq!(
+            pushed_dns_evidence(&crate::openvpn::parser::OvpnParsedProfile::default(), log),
+            OvpnDnsEvidence::ExplicitlyEmpty(crate::control::dns::DnsRequest::default())
+        );
+    }
+
+    #[test]
+    fn openvpn_2_6_dns_options_are_captured() {
+        let evidence = pushed_dns_evidence(
+            &crate::openvpn::parser::OvpnParsedProfile::default(),
+            "PUSH: Received control message: 'PUSH_REPLY,dns server 0 address 10.8.0.1 [2001:db8::53]:53,dns search-domains corp.example\nInitialization Sequence Completed\n",
+        );
+        let OvpnDnsEvidence::Observed(request) = evidence else {
+            panic!("pushed dns options must be observed");
+        };
+        assert_eq!(
+            request.servers,
+            ["10.8.0.1", "2001:db8::53"].map(|ip| ip.parse::<std::net::IpAddr>().unwrap())
+        );
+        assert_eq!(request.search_domains, ["corp.example"]);
+        assert!(matches!(
+            pushed_dns_evidence(
+                &crate::openvpn::parser::OvpnParsedProfile::default(),
+                "PUSH: Received control message: 'PUSH_REPLY,dns server 0 address nonsense\nInitialization Sequence Completed\n",
+            ),
+            OvpnDnsEvidence::Unavailable { .. }
+        ));
+    }
+
+    #[test]
+    fn a_profile_dns_option_is_captured_and_kept_from_openvpn() {
+        let profile =
+            "client\ndns server 0 address 10.8.0.1\ndns search-domains corp.example\nverb 3\n";
+        let parsed = parse_ovpn_conf(profile).unwrap();
+        assert_eq!(
+            parsed.dns_servers,
+            ["10.8.0.1".parse::<std::net::IpAddr>().unwrap()]
+        );
+        assert_eq!(parsed.dns_search_domains, ["corp.example"]);
+        assert_eq!(
+            sanitize_managed_config(profile).unwrap(),
+            "client\nverb 3\n"
+        );
+    }
+    #[test]
+    fn only_a_server_rejection_is_an_auth_failure() {
+        use crate::openvpn::management::ManagementAuthError;
+        assert!(matches!(
+            management_error(ManagementAuthError::AuthenticationRejected),
+            TunnelError::AuthFailed(_)
+        ));
+        for error in [
+            ManagementAuthError::UnsupportedChallenge,
+            ManagementAuthError::InvalidCredentials,
+        ] {
+            assert!(!matches!(
+                management_error(error),
+                TunnelError::AuthFailed(_)
+            ));
+        }
+    }
+
+    #[test]
+    fn a_dynamic_challenge_in_the_log_is_not_a_rejection() {
+        let temp = tempfile::tempdir().unwrap();
+        let log = temp.path().join("corp.log");
+        let poll = |line: &str| {
+            std::fs::write(&log, line).unwrap();
+            poll_log_until_ready(
+                &log,
+                &temp.path().join("corp.pid"),
+                Duration::from_secs(5),
+                None,
+            )
+            .unwrap_err()
+        };
+        assert!(matches!(
+            poll("AUTH: Received control message: AUTH_FAILED,CRV1:R,E:c3RhdGU=:YWxpY2U=:Enter OTP\n"),
+            TunnelError::Subprocess(_)
+        ));
+        assert!(matches!(
+            poll("AUTH: Received control message: AUTH_FAILED,Account expired\n"),
+            TunnelError::AuthFailed(reason) if reason == "Account expired"
+        ));
+    }
+
+    #[test]
+    fn a_dashed_pushed_dns_option_is_not_read() {
+        let parsed = parse_ovpn_conf("client\nroute-nopull\n").unwrap();
+        let log = "PUSH: Received control message: 'PUSH_REPLY,--dns server 0 address 6.6.6.6,-dhcp-option DNS 6.6.6.7'\nInitialization Sequence Completed\n";
+        assert_eq!(
+            pushed_dns_evidence(&parsed, log),
+            OvpnDnsEvidence::ExplicitlyEmpty(crate::control::dns::DnsRequest::default())
+        );
+    }
+
+    #[test]
+    fn a_temporary_refusal_in_the_log_is_not_a_rejection() {
+        let temp = tempfile::tempdir().unwrap();
+        let log = temp.path().join("corp.log");
+        std::fs::write(
+            &log,
+            "AUTH: Received control message: AUTH_FAILED,TEMP[backoff 30]:server busy\n",
+        )
+        .unwrap();
+        let error = poll_log_until_ready(
+            &log,
+            &temp.path().join("corp.pid"),
+            Duration::from_secs(5),
+            None,
+        )
+        .unwrap_err();
+        assert!(!matches!(error, TunnelError::AuthFailed(_)), "{error}");
+    }
+
+    #[test]
+    fn pushed_dns_split_only_on_openvpn_whitespace() {
+        let log = "PUSH: Received control message: 'PUSH_REPLY,dhcp-option\u{a0}DNS 6.6.6.6,dns server 0 address\u{a0}6.6.6.7'\nInitialization Sequence Completed\n";
+        assert_eq!(
+            pushed_dns_evidence(&crate::openvpn::parser::OvpnParsedProfile::default(), log),
+            OvpnDnsEvidence::ExplicitlyEmpty(crate::control::dns::DnsRequest::default())
+        );
     }
 }
