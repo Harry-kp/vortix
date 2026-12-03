@@ -60,6 +60,10 @@ pub(super) fn render(frame: &mut Frame, app: &App, area: Rect) {
     } else {
         Style::default().fg(theme::current().border_default)
     };
+    if app.is_flipped(&crate::app::FocusedPanel::Chart) {
+        render_apps(frame, app, area, border_style);
+        return;
+    }
 
     let max_down = app.runtime.down_history.iter().copied().fold(0.0, f64::max);
     let max_up = app.runtime.up_history.iter().copied().fold(0.0, f64::max);
@@ -86,6 +90,11 @@ pub(super) fn render(frame: &mut Frame, app: &App, area: Rect) {
             ))
             .right_aligned(),
         );
+    let block = if app.has_active_connection() {
+        block.title_bottom(helpers::border_hint(constants::FLIP_APPS_HINT, area.width))
+    } else {
+        block
+    };
 
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -146,6 +155,99 @@ pub(super) fn render(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(canvas, chunks[1]);
 }
 
+/// The back: which tunnel each app's connections use, leaks first.
+fn render_apps(frame: &mut Frame, app: &App, area: Rect, border_style: Style) {
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(border_style)
+        .title(constants::TITLE_FLIP_APPS)
+        .title_bottom(helpers::border_hint(constants::FLIP_BACK_HINT, area.width));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let width = usize::from(inner.width);
+    let dim = Style::default().fg(theme::current().text_secondary);
+    let note = if !app.has_active_connection() {
+        Some("Connect a VPN to see which apps use it.".to_string())
+    } else if let Some(error) = &app.runtime.apps_error {
+        Some(format!("Could not read the connections: {error}"))
+    } else if app.runtime.last_apps_check.is_none() {
+        Some("Checking which apps use the VPN…".to_string())
+    } else {
+        None
+    };
+    if let Some(note) = note {
+        frame.render_widget(
+            Paragraph::new(helpers::wrapped_lines(&note, width, 0, dim)),
+            inner,
+        );
+        return;
+    }
+    let mut lines = app_lines(&app.runtime.apps, width);
+    lines.push(Line::from(""));
+    lines.extend(helpers::wrapped_lines(
+        "Checked every 3 s. Containers and VMs have their own network and are not listed.",
+        width,
+        0,
+        dim,
+    ));
+    let max = helpers::render_scrolled(frame, area, inner, &lines, Some(app.routes_scroll));
+    app.routes_max_scroll.set(max);
+}
+
+/// One line per app, interface and status, with its connection count;
+/// leaks first. Connections to this machine itself are left out.
+fn app_lines(sockets: &[crate::platform::SocketSnapshot], width: usize) -> Vec<Line<'static>> {
+    use crate::platform::SocketStatus;
+    use crate::ui::sigils::SigilId;
+    let mut rows: std::collections::BTreeMap<(SocketStatus, String, String), usize> =
+        std::collections::BTreeMap::new();
+    for s in sockets {
+        let (Some(status), Some(remote)) = (s.status, s.remote) else {
+            continue;
+        };
+        if remote.ip().to_canonical().is_loopback() {
+            continue;
+        }
+        let name = if s.command.is_empty() {
+            "-"
+        } else {
+            &s.command
+        };
+        let key = (
+            status,
+            name.to_string(),
+            s.interface.clone().unwrap_or_else(|| "-".into()),
+        );
+        *rows.entry(key).or_default() += 1;
+    }
+    if rows.is_empty() {
+        return vec![Line::styled(
+            "No app is connected anywhere.",
+            Style::default().fg(theme::current().text_secondary),
+        )];
+    }
+    rows.into_iter()
+        .map(|((status, name, interface), count)| {
+            let mark = match status {
+                SocketStatus::Leak => SigilId::SgAlarmError,
+                SocketStatus::Blocked => SigilId::SgOk,
+                SocketStatus::InTunnel | SocketStatus::VpnProcess => SigilId::InUse,
+                SocketStatus::Incoming | SocketStatus::Direct => SigilId::Unused,
+            };
+            let count = if count > 1 {
+                format!("  ×{count}")
+            } else {
+                String::new()
+            };
+            super::connection_details::mark_line(
+                mark,
+                format!("{name:<16} {interface:<8} {}{count}", status.label()),
+                width,
+            )
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -160,6 +262,37 @@ mod tests {
         let text = line.to_string();
         assert!(line.width() <= 52, "{text}");
         assert!(text.contains("↓1.21GiB ↑300.5MiB"), "{text}");
+    }
+
+    #[test]
+    fn the_apps_face_lists_leaks_first_one_line_per_app() {
+        use crate::platform::{SocketProtocol, SocketSnapshot, SocketStatus};
+        let connection = |command: &str, interface: &str, remote: &str, status| SocketSnapshot {
+            pid: 1,
+            command: command.into(),
+            local: "10.8.0.2:5000".parse().unwrap(),
+            remote: Some(remote.parse().unwrap()),
+            protocol: SocketProtocol::Tcp,
+            interface: Some(interface.into()),
+            status: Some(status),
+        };
+        let lines: Vec<String> = app_lines(
+            &[
+                connection("chrome", "utun4", "1.1.1.1:443", SocketStatus::InTunnel),
+                connection("chrome", "utun4", "8.8.8.8:443", SocketStatus::InTunnel),
+                connection("sccache", "lo", "127.0.0.1:4226", SocketStatus::Direct),
+                connection("dropbox", "en0", "1.1.1.1:443", SocketStatus::Leak),
+            ],
+            60,
+        )
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(
+            lines[0].contains("dropbox") && lines[0].contains("en0") && lines[0].contains("LEAK")
+        );
+        assert!(lines[1].contains("chrome") && lines[1].contains("vpn") && lines[1].contains("×2"));
     }
 
     #[test]

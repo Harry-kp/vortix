@@ -1029,7 +1029,10 @@ pub mod help {
                 ("Tab/S-Tab, l/h", "Next / Previous panel"),
                 ("F1-F5", "Jump to panel (Prof/Det/Chart/Sec/Log)"),
                 ("z", "Zoom focused panel"),
-                ("f", "Flip: Details routes & peers, Security why"),
+                (
+                    "f",
+                    "Flip: Details routes & peers, Security why, Throughput apps",
+                ),
                 ("x", "Action menu"),
                 ("b", "Bulk action menu"),
                 ("p", "Switch color theme"),
@@ -1553,7 +1556,10 @@ pub mod help {
                 .flat_map(|(_, bindings)| bindings.iter())
                 .find(|(key, _)| *key == "f")
                 .expect("f is in the help");
-            assert_eq!(flip.1, "Flip: Details routes & peers, Security why");
+            assert_eq!(
+                flip.1,
+                "Flip: Details routes & peers, Security why, Throughput apps"
+            );
         }
 
         /// A number key on a connected profile disconnects it, as on the

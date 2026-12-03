@@ -858,16 +858,16 @@ pub struct SocketSnapshot {
     pub status: Option<SocketStatus>,
 }
 
-/// Whether a connection's traffic uses a Vortix tunnel.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Whether a connection's traffic uses a Vortix tunnel, most urgent first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SocketStatus {
-    /// Sends from a tunnel's address.
-    InTunnel,
     /// Meant for a tunnel, but sends from another interface.
     Leak,
     /// Meant for a tunnel or the internet, and the kill switch drops it.
     Blocked,
+    /// Sends from a tunnel's address.
+    InTunnel,
     /// Accepted from outside, e.g. an SSH session into this machine.
     Incoming,
     /// Belongs to a tunnel's own process (its server or control connection).

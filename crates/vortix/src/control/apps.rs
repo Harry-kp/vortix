@@ -29,8 +29,6 @@ pub struct Host {
     pub full_tunnel: bool,
     /// The kill switch drops traffic outside the tunnels.
     pub blocking: bool,
-    /// `(interface, address)` for every interface address.
-    pub addresses: Vec<(String, IpAddr)>,
 }
 
 impl Host {
@@ -53,14 +51,38 @@ impl Host {
             tunnels,
             tunnels_visible,
             full_tunnel,
-            blocking: mode == KillSwitchMode::AlwaysOn || state == KillSwitchState::Blocking,
-            addresses: crate::platform::interface_addresses(),
+            blocking: blocking(mode, state),
+        }
+    }
+
+    /// From the engine's view: the TUI's tunnels, default route and kill switch.
+    #[must_use]
+    pub fn from_snapshot(snapshot: &crate::control::Snapshot) -> Self {
+        Self {
+            tunnels: snapshot
+                .tunnels
+                .iter()
+                .filter(|t| t.phase == crate::control::Phase::Up)
+                .filter_map(|t| {
+                    Some(Tunnel {
+                        interface: t.interface.clone()?,
+                        pid: t.details.pid,
+                    })
+                })
+                .collect(),
+            tunnels_visible: true,
+            full_tunnel: snapshot.primary.is_some(),
+            blocking: blocking(snapshot.kill_switch, snapshot.kill_switch_state),
         }
     }
 
     fn is_tunnel(&self, interface: &str) -> bool {
         self.tunnels.iter().any(|t| t.interface == interface)
     }
+}
+
+fn blocking(mode: KillSwitchMode, state: KillSwitchState) -> bool {
+    mode == KillSwitchMode::AlwaysOn || state == KillSwitchState::Blocking
 }
 
 /// Fill `interface` and `status` of every socket with a remote.
@@ -70,8 +92,20 @@ pub fn classify(sockets: &mut [SocketSnapshot], host: &Host) {
             .map(|r| r.ip().to_canonical())
             .filter(|ip| !ip.is_unspecified())
     };
-    let remotes: Vec<_> = sockets.iter().filter_map(remote_ip).collect();
-    let mut routed = crate::platform::Routes::route_interfaces_for(&remotes).into_iter();
+    // One lookup per address: Linux asks `ip route get` once per target.
+    let mut remotes: Vec<_> = sockets.iter().filter_map(remote_ip).collect();
+    remotes.sort_unstable();
+    remotes.dedup();
+    let routes: std::collections::HashMap<IpAddr, Option<String>> = remotes
+        .iter()
+        .copied()
+        .zip(
+            crate::platform::Routes::route_interfaces_for(&remotes)
+                .into_iter()
+                .map(|observed| observed.interface().map(str::to_string)),
+        )
+        .collect();
+    let addresses = crate::platform::interface_addresses();
     let listeners: Vec<(SocketProtocol, SocketAddr)> = sockets
         .iter()
         .filter(|s| s.remote.is_none() && is_tcp(s.protocol))
@@ -81,16 +115,14 @@ pub fn classify(sockets: &mut [SocketSnapshot], host: &Host) {
         let Some(remote) = remote_ip(s) else {
             continue;
         };
-        let route = routed
-            .next()
-            .and_then(|observed| observed.interface().map(str::to_string));
+        let route = routes.get(&remote).cloned().flatten();
         let incoming = is_tcp(s.protocol)
             && listeners.iter().any(|(protocol, listener)| {
                 *protocol == s.protocol
                     && listener.port() == s.local.port()
                     && (listener.ip().is_unspecified() || listener.ip() == s.local.ip())
             });
-        classify_one(s, remote, route.as_deref(), incoming, host);
+        classify_one(s, remote, route.as_deref(), incoming, host, &addresses);
     }
 }
 
@@ -100,10 +132,10 @@ fn classify_one(
     route: Option<&str>,
     incoming: bool,
     host: &Host,
+    addresses: &[(String, IpAddr)],
 ) {
     let local = socket.local.ip().to_canonical();
-    socket.interface = host
-        .addresses
+    socket.interface = addresses
         .iter()
         .find(|(_, ip)| *ip == local)
         .map(|(name, _)| name.clone())
@@ -170,11 +202,15 @@ mod tests {
             tunnels_visible: true,
             full_tunnel,
             blocking,
-            addresses: vec![
-                ("en0".into(), WIFI.parse().unwrap()),
-                ("utun4".into(), TUNNEL.parse().unwrap()),
-            ],
         }
+    }
+
+    fn addresses() -> Vec<(String, IpAddr)> {
+        vec![
+            ("en0".into(), WIFI.parse().unwrap()),
+            ("en0".into(), "2401:db8::5".parse().unwrap()),
+            ("utun4".into(), TUNNEL.parse().unwrap()),
+        ]
     }
 
     /// `(interface, status)` of a TCP socket from `local` to `remote` whose
@@ -202,6 +238,7 @@ mod tests {
             Some(route),
             incoming,
             host,
+            &addresses(),
         );
         (socket.interface.unwrap(), socket.status)
     }
@@ -225,11 +262,8 @@ mod tests {
             ("en0".into(), Some(Leak))
         );
         // A full IPv4 tunnel leaves IPv6 on Wi-Fi: that is a leak too.
-        let mut v6 = host(true, false);
-        v6.addresses
-            .push(("en0".into(), "2401:db8::5".parse().unwrap()));
         assert_eq!(
-            judged(&v6, 1, "2401:db8::5", "2606:4700::1111", "en0", false),
+            judged(&full, 1, "2401:db8::5", "2606:4700::1111", "en0", false),
             ("en0".into(), Some(Leak))
         );
         // The printer on the local network is not meant for the tunnel.

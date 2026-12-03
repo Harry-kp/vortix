@@ -213,8 +213,8 @@ impl App {
             FocusedPanel::Logs => {
                 self.scroll_logs_down();
             }
-            FocusedPanel::ConnectionDetails
-                if self.is_flipped(&FocusedPanel::ConnectionDetails) =>
+            FocusedPanel::ConnectionDetails | FocusedPanel::Chart
+                if self.is_flipped(&self.focused_panel) =>
             {
                 self.routes_scroll = (self.routes_scroll + 1).min(self.routes_max_scroll.get());
             }
@@ -240,10 +240,10 @@ impl App {
             FocusedPanel::Logs => {
                 self.scroll_logs_up();
             }
-            FocusedPanel::ConnectionDetails => {
+            FocusedPanel::ConnectionDetails | FocusedPanel::Chart => {
                 self.routes_scroll = self.routes_scroll.saturating_sub(1);
             }
-            _ => {}
+            FocusedPanel::Security => {}
         }
     }
 

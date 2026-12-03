@@ -244,10 +244,17 @@ pub const TITLE_IMPORT_PROFILE: &str = " Add a VPN ";
 pub const TITLE_IMPORT_FOOTER: &str = " [Enter] Add  [Esc] Cancel ";
 pub const PROMPT_IMPORT_PATH: &str = "Paste a path, link or name:";
 
+/// How often the TUI reads which tunnel each app's connections use.
+pub const APPS_CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(3);
+
 // === Flip Panel (Back-View) Titles ===
 
 /// Back-view title for the Security Guard panel.
 pub const TITLE_FLIP_EVIDENCE: &str = " ◀ Evidence ";
+/// Back-view title for the Network Throughput panel.
+pub const TITLE_FLIP_APPS: &str = " ◀ Apps ";
+/// Front hint on the Network Throughput panel.
+pub const FLIP_APPS_HINT: &str = " [f] apps ";
 /// Back-view title for the Connection Details panel.
 pub const TITLE_FLIP_ROUTES: &str = " ◀ Routes & peers ";
 /// Front hint on the Connection Details panel.

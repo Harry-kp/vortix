@@ -860,7 +860,7 @@ fn in_use(active: bool) -> SigilId {
 }
 
 /// `● text`, the sigil's mark and colour, fitted to the panel.
-fn mark_line(mark: SigilId, text: String, width: usize) -> Line<'static> {
+pub(super) fn mark_line(mark: SigilId, text: String, width: usize) -> Line<'static> {
     let mark = crate::ui::sigils::sigil(mark);
     helpers::fit_line(
         Line::from(vec![
