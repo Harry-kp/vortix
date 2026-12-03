@@ -2050,7 +2050,13 @@ fn a_closed_connection_stays_listed_for_a_minute() {
             }),
         });
     };
+    check(&mut app, vec![dns.clone(), dns.clone()]);
     check(&mut app, vec![dns]);
+    assert_eq!(
+        app.runtime.apps_closed.len(),
+        1,
+        "a flow reported again is kept once"
+    );
     check(&mut app, Vec::new());
     assert_eq!(app.runtime.apps.len(), 1, "still listed at the next check");
     let minute_ago = std::time::Instant::now()

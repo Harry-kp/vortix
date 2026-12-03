@@ -61,8 +61,8 @@ Reporters are credited in the release notes unless they prefer not to be.
   kernel that reports each TCP connection as it starts and each new UDP destination (which program,
   and the addresses), for the Apps view. For UDP it attaches to the root cgroup's connect and send
   hooks, next to any other program there, and always lets the call through. It also counts, per
-  program, the packets the firewall drops from sockets it saw open, to show what the kill switch
-  stopped. It only reads, never
+  program, the packets the firewall drops from sockets it saw open, only while the kill switch
+  blocks, to show what it stopped. It only reads, never
   changes or blocks traffic, keeps nothing on disk, and is unloaded when the last tunnel goes down or Vortix exits. Its source is `crates/vortix-probe`; CI rebuilds it and checks
   that the copy Vortix embeds matches.
 - **Network calls.** Vortix has no server and sends no analytics. It looks up your public

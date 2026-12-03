@@ -56,3 +56,27 @@ cargo test -p vortix --release --lib bench_ -- --ignored --nocapture
 
 `bench_full_frame` renders the dashboard with a 650-network NetBird network and 2,000 events
 (about 1.5–3.5 ms); `bench_tunnel_log_frame` renders a long tunnel log (under 2 ms).
+
+## Running cost
+
+The dashboard's work while it is open, measured on the Linux lab at 80×24 with
+`scripts/bench-runtime.sh` (Linux; needs `bpftrace`, `tmux` and passwordless `sudo`):
+
+| Dashboard | CPU | Memory | Programs run per minute |
+|---|---|---|---|
+| No tunnel | about 4% | 11 MB | about 120 |
+| Tunnel up | about 5% | 14 MB | about 230 |
+
+Compare a release candidate with the last release on the same machine before shipping; a jump in
+programs per minute is the usual sign of a new per-check subprocess. Rules that keep it there:
+
+- **One subprocess per check, not one per item.** The app check (every 3 s while a tunnel is up)
+  asks for every remote's route in one `ip -batch` (`Routes::route_interfaces_for`); one `ip route
+  get` per remote once quadrupled the programs run.
+- **The eBPF probe runs inside other programs' system calls.** Its UDP hook runs on every datagram
+  the machine sends, so it does only reads before its once-a-second check, and the drop counter is
+  attached only while the kill switch blocks. The probe is loaded only while a tunnel is up.
+  `sudo sysctl kernel.bpf_stats_enabled=1` then `sudo bpftool prog show` gives each program's
+  calls and time; it measured 140 ns per UDP send and 150 ns per TCP state change.
+- **Loading the probe parses the kernel's type data** (aya, several MB) even though the probe uses
+  none: memory peaks at about 25 MB for a moment while it loads.

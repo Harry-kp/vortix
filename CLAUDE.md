@@ -281,6 +281,10 @@ are in [`docs/performance.md`](docs/performance.md).
 - An eBPF tracepoint program cannot trust the record's `common_flags`: the kernel does not fill
   them for BPF, so "in an interrupt?" read garbage. Name a dropped packet by its socket
   (`skb->sk`), not by the program running when it was dropped.
+- A probe the kernel's verifier refuses falls back to sampling without a word, and no automated
+  test loads it: every change to `crates/vortix-probe` gets a live run (P0-49) with the
+  programs listed by `bpftool prog show`. Reordering context reads once made the UDP hook fail
+  ("dereference of modified ctx ptr").
 - `process::run` returns `Ok` for a command that exits non-zero; check
   `CommandOutcome::success()`. Treating `Ok` as success shipped a DNS flush
   that silently ignored failures.
