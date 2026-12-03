@@ -4,5 +4,6 @@
 # the committed object differs.
 set -euo pipefail
 cd "$(dirname "$0")/../crates/vortix-probe"
-RUSTC_WRAPPER= cargo build --release
+# Incremental builds change the bytes; CI builds without them.
+RUSTC_WRAPPER= CARGO_INCREMENTAL=0 cargo build --release
 cp target/bpfel-unknown-none/release/vortix-probe ../vortix/src/linux/connects.bpf.o
