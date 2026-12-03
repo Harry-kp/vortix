@@ -246,6 +246,8 @@ pub const PROMPT_IMPORT_PATH: &str = "Paste a path, link or name:";
 
 /// How often the TUI reads which tunnel each app's connections use.
 pub const APPS_CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(3);
+/// How long a connection stays in the Apps view after it closed.
+pub const APPS_KEEP_CLOSED: std::time::Duration = std::time::Duration::from_secs(60);
 
 // === Flip Panel (Back-View) Titles ===
 

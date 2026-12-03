@@ -2007,17 +2007,49 @@ fn each_leaking_app_is_logged_once() {
     let epoch = app.runtime.telemetry_epoch;
     app.handle_message(Message::Apps {
         epoch,
-        sockets: Ok(vec![leak(443), leak(80)]),
+        sockets: Ok((vec![leak(443), leak(80)], Vec::new())),
     });
     app.handle_message(Message::Apps {
         epoch,
-        sockets: Ok(vec![leak(443)]),
+        sockets: Ok((vec![leak(443)], Vec::new())),
     });
     let logged = crate::logger::get_logs()
         .iter()
         .filter(|entry| entry.message.contains("leaky-test-app"))
         .count();
     assert_eq!(logged, 1);
+}
+
+/// A connection too short for a check stays in the Apps view for a minute.
+#[test]
+fn a_closed_connection_stays_listed_for_a_minute() {
+    use crate::platform::{SocketProtocol, SocketSnapshot, SocketStatus};
+    let mut app = test_app();
+    let dns = SocketSnapshot {
+        pid: 9,
+        command: "dig".into(),
+        local: "192.168.1.5:0".parse().unwrap(),
+        remote: Some("1.1.1.1:53".parse().unwrap()),
+        protocol: SocketProtocol::Udp,
+        interface: Some("en0".into()),
+        status: Some(SocketStatus::Leak),
+    };
+    let epoch = app.runtime.telemetry_epoch;
+    let check = |app: &mut App, closed: Vec<SocketSnapshot>| {
+        app.handle_message(Message::Apps {
+            epoch,
+            sockets: Ok((Vec::new(), closed)),
+        });
+    };
+    check(&mut app, vec![dns]);
+    check(&mut app, Vec::new());
+    assert_eq!(app.runtime.apps.len(), 1, "still listed at the next check");
+    let minute_ago = std::time::Instant::now()
+        .checked_sub(constants::APPS_KEEP_CLOSED)
+        .unwrap();
+    app.runtime.apps_closed[0].0 = minute_ago;
+    check(&mut app, Vec::new());
+    assert!(app.runtime.apps.is_empty(), "gone after a minute");
 }
 
 #[test]
