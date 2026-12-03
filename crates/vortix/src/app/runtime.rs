@@ -355,7 +355,7 @@ impl App {
                 s.command.clone(),
                 s.interface.clone().unwrap_or_else(|| "-".into()),
             );
-            if !self.runtime.leaks_logged.contains(&key) {
+            if !self.runtime.leaks_logged.contains(&key) && !leaks.contains(&key) {
                 self.log_as(
                     crate::logger::LogLevel::Warning,
                     "NET",

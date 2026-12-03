@@ -1990,6 +1990,36 @@ fn routine_packet_loss_and_jitter_samples_do_not_flood_the_event_log() {
         .all(|entry| entry.category == "NET"));
 }
 
+/// An app's leak is logged once, however many connections it has and checks it spans.
+#[test]
+fn each_leaking_app_is_logged_once() {
+    use crate::platform::{SocketProtocol, SocketSnapshot, SocketStatus};
+    let mut app = test_app();
+    let leak = |port| SocketSnapshot {
+        pid: 9,
+        command: "leaky-test-app".into(),
+        local: "192.168.1.5:5000".parse().unwrap(),
+        remote: Some(std::net::SocketAddr::new("1.1.1.1".parse().unwrap(), port)),
+        protocol: SocketProtocol::Tcp,
+        interface: Some("en0".into()),
+        status: Some(SocketStatus::Leak),
+    };
+    let epoch = app.runtime.telemetry_epoch;
+    app.handle_message(Message::Apps {
+        epoch,
+        sockets: Ok(vec![leak(443), leak(80)]),
+    });
+    app.handle_message(Message::Apps {
+        epoch,
+        sockets: Ok(vec![leak(443)]),
+    });
+    let logged = crate::logger::get_logs()
+        .iter()
+        .filter(|entry| entry.message.contains("leaky-test-app"))
+        .count();
+    assert_eq!(logged, 1);
+}
+
 #[test]
 fn theme_toggle_persists_restyles_cached_content_and_reports_success() {
     let temp = tempfile::tempdir().unwrap();
