@@ -2007,11 +2007,17 @@ fn each_leaking_app_is_logged_once() {
     let epoch = app.runtime.telemetry_epoch;
     app.handle_message(Message::Apps {
         epoch,
-        sockets: Ok((vec![leak(443), leak(80)], Vec::new())),
+        check: Ok(crate::control::apps::Check {
+            open: vec![leak(443), leak(80)],
+            ..Default::default()
+        }),
     });
     app.handle_message(Message::Apps {
         epoch,
-        sockets: Ok((vec![leak(443)], Vec::new())),
+        check: Ok(crate::control::apps::Check {
+            open: vec![leak(443)],
+            ..Default::default()
+        }),
     });
     let logged = crate::logger::get_logs()
         .iter()
@@ -2038,7 +2044,10 @@ fn a_closed_connection_stays_listed_for_a_minute() {
     let check = |app: &mut App, closed: Vec<SocketSnapshot>| {
         app.handle_message(Message::Apps {
             epoch,
-            sockets: Ok((Vec::new(), closed)),
+            check: Ok(crate::control::apps::Check {
+                closed,
+                ..Default::default()
+            }),
         });
     };
     check(&mut app, vec![dns]);

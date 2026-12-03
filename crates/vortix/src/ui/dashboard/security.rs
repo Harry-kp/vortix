@@ -554,6 +554,8 @@ struct AppsSummary {
     leaking: Vec<String>,
     blocked: usize,
     in_vpn: usize,
+    /// Packets the kill switch stopped per program, most first (Linux).
+    stopped: Vec<(String, u64)>,
 }
 
 impl AppsSummary {
@@ -574,7 +576,10 @@ impl AppsSummary {
                 .and_modify(|w| *w = (*w).min(status))
                 .or_insert(status);
         }
-        let mut summary = Self::default();
+        let mut summary = Self {
+            stopped: app.runtime.apps_stopped.clone(),
+            ..Self::default()
+        };
         for (name, status) in worst {
             match status {
                 SocketStatus::Leak => summary.leaking.push(name.to_string()),
@@ -584,6 +589,23 @@ impl AppsSummary {
             }
         }
         Some(summary)
+    }
+
+    /// "It stopped 52 packets from 3 apps: dropbox 37, chrome 12, curl 3."
+    fn stops(&self) -> Option<String> {
+        let total: u64 = self.stopped.iter().map(|(_, packets)| packets).sum();
+        match self.stopped.as_slice() {
+            [] => None,
+            [(one, _)] => Some(format!("It stopped {total} packets from {one}.")),
+            many => Some(format!(
+                "It stopped {total} packets from {} apps: {}.",
+                many.len(),
+                many.iter()
+                    .map(|(name, packets)| format!("{name} {packets}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )),
+        }
     }
 
     fn value(&self) -> String {
@@ -1397,6 +1419,9 @@ fn build_evidence(app: &App, s: &PanelState) -> Vec<Line<'static>> {
     );
     let mut kill_switch = reading("Kill switch", &value, None, w);
     kill_switch.extend(explain(mode.one_liner(), w));
+    if let Some(stops) = s.apps.as_ref().and_then(AppsSummary::stops) {
+        kill_switch.extend(explain(&stops, w));
+    }
     let mut sections = vec![
         (
             derive_ip_status(app) != IpStatus::Masked || s.ipv6_status == Ipv6RowStatus::Leaking,
@@ -1871,6 +1896,29 @@ mod tests {
         flipped(&mut app);
         let out = render_to_string(&app, 60, 22);
         assert!(out.contains("dropbox send outside the VPN"), "{out}");
+    }
+
+    #[test]
+    fn the_evidence_counts_what_the_kill_switch_stopped_per_app() {
+        let mut app = App::new_test();
+        let view = crate::app::connection::test_view("alpha", Phase::Up);
+        let id = view.profile_id.clone();
+        app.set_tunnels_for_test(vec![view], Some(id));
+        let snapshot = std::sync::Arc::make_mut(&mut app.control_snapshot);
+        snapshot.kill_switch = KillSwitchMode::AlwaysOn;
+        snapshot.kill_switch_state = KillSwitchState::Blocking;
+        app.runtime.last_apps_check = Some(Instant::now());
+        flipped(&mut app);
+        let out = render_to_string(&app, 60, 40);
+        assert!(
+            !out.contains("It stopped"),
+            "nothing stopped, nothing said: {out}"
+        );
+
+        app.runtime.apps_stopped = vec![("dropbox".into(), 37), ("curl".into(), 3)];
+        let out = render_to_string(&app, 60, 40);
+        assert!(out.contains("It stopped 40 packets from 2 apps"), "{out}");
+        assert!(out.contains("dropbox 37, curl 3"), "{out}");
     }
 
     #[test]

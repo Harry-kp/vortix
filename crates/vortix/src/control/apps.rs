@@ -126,6 +126,15 @@ pub fn classify(sockets: &mut [SocketSnapshot], host: &Host) {
     }
 }
 
+/// One app check: the connections open now, those that closed since the last
+/// check, and the packets the kill switch stopped per program.
+#[derive(Debug, Clone, Default)]
+pub struct Check {
+    pub open: Vec<SocketSnapshot>,
+    pub closed: Vec<SocketSnapshot>,
+    pub stopped: Vec<(String, u64)>,
+}
+
 /// The `connects` no longer open: connections too short for a snapshot. A
 /// connect still open is already in `open`; one reported before its local
 /// address was chosen matches on the remote alone.

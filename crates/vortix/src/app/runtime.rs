@@ -61,6 +61,8 @@ pub struct VpnRuntime {
     pub apps: Vec<crate::platform::SocketSnapshot>,
     /// Connections that closed, with when they were seen; kept for a minute.
     pub(crate) apps_closed: Vec<(Instant, crate::platform::SocketSnapshot)>,
+    /// Packets the kill switch stopped per program, while it blocks (Linux).
+    pub apps_stopped: Vec<(String, u64)>,
     /// Why the last app check could not read the connections.
     pub apps_error: Option<String>,
     pub apps_checking: bool,
@@ -149,6 +151,7 @@ impl VpnRuntime {
             ip_unchanged_warned: false,
             apps: Vec::new(),
             apps_closed: Vec::new(),
+            apps_stopped: Vec::new(),
             apps_error: None,
             apps_checking: false,
             last_apps_check: None,
@@ -303,6 +306,7 @@ impl App {
         if !self.has_active_connection() {
             self.runtime.apps.clear();
             self.runtime.apps_closed.clear();
+            self.runtime.apps_stopped.clear();
             self.runtime.apps_error = None;
             self.runtime.leaks_logged.clear();
             return;
@@ -328,7 +332,8 @@ impl App {
                     // No owner: closed (TIME_WAIT) or the kernel's own, not an app.
                     sockets.retain(|s| s.status.is_some() && s.pid != 0);
                 };
-                let sockets = crate::platform::SocketAudit::snapshot()
+                let stopped = crate::platform::kill_switch_stops(host.blocking);
+                let check = crate::platform::SocketAudit::snapshot()
                     .map(|mut open| {
                         let mut closed = if after_change {
                             Vec::new()
@@ -337,10 +342,14 @@ impl App {
                         };
                         judge(&mut open);
                         judge(&mut closed);
-                        (open, closed)
+                        crate::control::apps::Check {
+                            open,
+                            closed,
+                            stopped,
+                        }
                     })
                     .map_err(|e| e.to_string());
-                let _ = tx.send(Message::Apps { epoch, sockets });
+                let _ = tx.send(Message::Apps { epoch, check });
             });
         self.runtime.apps_checking = worker.is_ok();
     }
@@ -350,21 +359,15 @@ impl App {
     pub(crate) fn handle_apps(
         &mut self,
         epoch: u64,
-        sockets: Result<
-            (
-                Vec<crate::platform::SocketSnapshot>,
-                Vec<crate::platform::SocketSnapshot>,
-            ),
-            String,
-        >,
+        check: Result<crate::control::apps::Check, String>,
     ) {
         self.runtime.apps_checking = false;
         if epoch != self.runtime.telemetry_epoch {
             return;
         }
         self.runtime.last_apps_check = Some(Instant::now());
-        let (mut sockets, closed) = match sockets {
-            Ok(sockets) => sockets,
+        let check = match check {
+            Ok(check) => check,
             Err(error) => {
                 self.runtime.apps_error = Some(error);
                 return;
@@ -373,8 +376,10 @@ impl App {
         let now = Instant::now();
         let kept = &mut self.runtime.apps_closed;
         kept.retain(|(seen, _)| now.duration_since(*seen) < constants::APPS_KEEP_CLOSED);
-        kept.extend(closed.into_iter().map(|socket| (now, socket)));
+        kept.extend(check.closed.into_iter().map(|socket| (now, socket)));
+        let mut sockets = check.open;
         sockets.extend(kept.iter().map(|(_, socket)| socket.clone()));
+        self.runtime.apps_stopped = check.stopped;
         let mut leaks = std::collections::HashSet::new();
         for s in &sockets {
             if s.status != Some(crate::platform::SocketStatus::Leak) {

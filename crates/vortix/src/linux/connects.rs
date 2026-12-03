@@ -1,15 +1,16 @@
 //! TCP connects as they start and UDP destinations as they are first sent to,
 //! reported by an eBPF probe: connections too short for a snapshot to see.
 //! TCP comes from the kernel's `sock:inet_sock_set_state` tracepoint, UDP from
-//! the root cgroup's connect and sendmsg hooks, which only observe. The
-//! probe's source is `crates/vortix-probe`.
+//! the root cgroup's connect and sendmsg hooks, which only observe. The same
+//! probe counts, per program, the packets the firewall drops as it sends. Its
+//! source is `crates/vortix-probe`.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Mutex, PoisonError};
 
-use aya::maps::{MapData, RingBuf};
+use aya::maps::{HashMap, MapData, RingBuf};
 use aya::programs::{CgroupAttachMode, CgroupSockAddr, ProgramError, TracePoint};
-use aya::Ebpf;
+use aya::{Ebpf, EbpfLoader};
 
 use crate::platform::{SocketProtocol, SocketSnapshot};
 
@@ -17,6 +18,9 @@ struct Watch {
     /// Keeps the probe attached; the kernel detaches it when Vortix exits.
     _ebpf: Ebpf,
     events: RingBuf<MapData>,
+    /// `None` when the kernel does not label firewall drops.
+    /// Keyed by the probe's `Owner`: process id, then its starting name.
+    drops: Option<HashMap<MapData, [u8; 20], u64>>,
 }
 
 static WATCH: Mutex<Option<Result<Watch, String>>> = Mutex::new(None);
@@ -44,11 +48,7 @@ pub fn recent_connects() -> Vec<SocketSnapshot> {
             .collect();
     let devices = interface_names();
     for (connect, ifindex) in &mut connects {
-        // A program that started before the probe is named by its thread; while it
-        // runs, its own name is in /proc.
-        if let Ok(name) = std::fs::read_to_string(format!("/proc/{}/comm", connect.pid)) {
-            connect.command = name.trim_end().to_string();
-        }
+        connect.command = command(connect.pid, &connect.command);
         connect.interface = devices
             .iter()
             .find(|(index, _)| index == ifindex)
@@ -57,32 +57,72 @@ pub fn recent_connects() -> Vec<SocketSnapshot> {
     connects.into_iter().map(|(connect, _)| connect).collect()
 }
 
+/// Packets the firewall stopped per program while `blocking`, most first.
+/// When the kill switch is not blocking the counts are cleared, so another
+/// firewall's drops are never shown as the kill switch's.
+pub fn kill_switch_stops(blocking: bool) -> Vec<(String, u64)> {
+    let mut watch = WATCH.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(Ok(Watch {
+        drops: Some(drops), ..
+    })) = watch.as_mut()
+    else {
+        return Vec::new();
+    };
+    let counts: Vec<([u8; 20], u64)> = drops.iter().flatten().collect();
+    if !blocking {
+        for (owner, _) in counts {
+            let _ = drops.remove(&owner);
+        }
+        return Vec::new();
+    }
+    let mut by_name = std::collections::BTreeMap::new();
+    for (owner, count) in counts {
+        let pid = u32::from_ne_bytes([owner[0], owner[1], owner[2], owner[3]]);
+        *by_name
+            .entry(command(pid, &program_name(&owner[4..])))
+            .or_default() += count;
+    }
+    let mut stops: Vec<(String, u64)> = by_name.into_iter().collect();
+    stops.sort_by(|a, b| b.1.cmp(&a.1));
+    stops
+}
+
+/// A program that started before the probe was recorded by its thread's name;
+/// while it runs, its own name is in /proc.
+fn command(pid: u32, recorded: &str) -> String {
+    std::fs::read_to_string(format!("/proc/{pid}/comm"))
+        .map_or_else(|_| recorded.to_string(), |name| name.trim_end().to_string())
+}
+
 fn start() -> Result<Watch, String> {
-    let error = |e: ProgramError| e.to_string();
-    let mut ebpf =
-        Ebpf::load(aya::include_bytes_aligned!("connects.bpf.o")).map_err(|e| e.to_string())?;
-    let program: &mut TracePoint = ebpf
-        .program_mut("connects")
-        .ok_or("the probe has no program")?
-        .try_into()
-        .map_err(error)?;
-    program.load().map_err(error)?;
-    program
-        .attach("sock", "inet_sock_set_state")
-        .map_err(error)?;
-    let program: &mut TracePoint = ebpf
-        .program_mut("execs")
-        .ok_or("the probe has no program")?
-        .try_into()
-        .map_err(error)?;
-    program.load().map_err(error)?;
-    program
-        .attach("sched", "sched_process_exec")
-        .map_err(error)?;
-    // UDP is extra: without the cgroup hooks TCP is still caught as it starts.
+    let drop_reason = ["/sys/kernel/tracing", "/sys/kernel/debug/tracing"]
+        .iter()
+        .find_map(|root| {
+            std::fs::read_to_string(format!("{root}/events/skb/kfree_skb/format")).ok()
+        })
+        .and_then(|format| drop_reason(&format));
+    let (reason_at, netfilter_drop) = drop_reason.unwrap_or_default();
+    let mut ebpf = EbpfLoader::new()
+        .set_global("DROP_REASON_AT", &reason_at, true)
+        .set_global("NETFILTER_DROP", &netfilter_drop, true)
+        .load(aya::include_bytes_aligned!("connects.bpf.o"))
+        .map_err(|e| e.to_string())?;
+    attach_tracepoint(&mut ebpf, "connects", "sock", "inet_sock_set_state")?;
+    attach_tracepoint(&mut ebpf, "execs", "sched", "sched_process_exec")?;
+    // UDP and drop counts are extra: without them TCP is still caught as it starts.
     if let Err(e) = attach_udp(&mut ebpf) {
         tracing::info!("UDP hooks not attached, UDP apps are sampled: {e}");
     }
+    let drops = drop_reason.and_then(|_| {
+        attach_tracepoint(&mut ebpf, "drops", "skb", "kfree_skb")
+            .and_then(|()| {
+                ebpf.take_map("DROPS")
+                    .ok_or_else(|| "the probe has no drop counts".into())
+            })
+            .and_then(|map| HashMap::try_from(map).map_err(|e| e.to_string()))
+            .inspect_err(|e| tracing::info!("kill switch stops not counted: {e}"))
+            .ok()
+    });
     let events = ebpf
         .take_map("EVENTS")
         .ok_or("the probe has no event buffer")?;
@@ -90,7 +130,53 @@ fn start() -> Result<Watch, String> {
     Ok(Watch {
         _ebpf: ebpf,
         events,
+        drops,
     })
+}
+
+fn attach_tracepoint(
+    ebpf: &mut Ebpf,
+    program: &str,
+    category: &str,
+    name: &str,
+) -> Result<(), String> {
+    let error = |e: ProgramError| e.to_string();
+    let program: &mut TracePoint = ebpf
+        .program_mut(program)
+        .ok_or("the probe has no program")?
+        .try_into()
+        .map_err(error)?;
+    program.load().map_err(error)?;
+    program.attach(category, name).map(|_| ()).map_err(error)
+}
+
+/// The `reason` field's offset in `skb:kfree_skb` and its value for a firewall
+/// drop, from the tracepoint's `format`; `None` when the kernel names neither.
+fn drop_reason(format: &str) -> Option<(u32, u32)> {
+    let offset = format
+        .lines()
+        .find(|line| line.contains(" reason;"))?
+        .split("offset:")
+        .nth(1)?
+        .split(';')
+        .next()?
+        .parse()
+        .ok()?;
+    let value = format
+        .split_once(", \"NETFILTER_DROP\" }")?
+        .0
+        .rsplit('{')
+        .next()?
+        .trim()
+        .parse()
+        .ok()?;
+    Some((offset, value))
+}
+
+/// A NUL-padded kernel program name.
+fn program_name(name: &[u8]) -> String {
+    let end = name.iter().position(|&b| b == 0).unwrap_or(name.len());
+    String::from_utf8_lossy(&name[..end]).into_owned()
 }
 
 fn attach_udp(ebpf: &mut Ebpf) -> Result<(), String> {
@@ -165,11 +251,9 @@ fn parse(event: &[u8]) -> Option<(SocketSnapshot, u32)> {
             protocol,
         )
     };
-    let comm = &event[40..56];
-    let name_end = comm.iter().position(|&b| b == 0).unwrap_or(comm.len());
     let connect = SocketSnapshot {
         pid: u32_at(0),
-        command: String::from_utf8_lossy(&comm[..name_end]).into_owned(),
+        command: program_name(&event[40..56]),
         // The kernel picks the local port after this event; an unbound UDP
         // socket has no local address yet either.
         local: SocketAddr::new(local, 0),
@@ -228,6 +312,27 @@ mod tests {
         assert_eq!(socket.remote, Some("1.1.1.1:53".parse().unwrap()));
         assert!(socket.local.ip().is_unspecified());
         assert_eq!(ifindex, 3);
+    }
+
+    #[test]
+    fn the_firewall_drop_reason_is_read_from_each_kernels_format() {
+        let field = |name: &str, offset: u32| {
+            format!("\tfield:{name};\toffset:{offset};\tsize:4;\tsigned:0;\n")
+        };
+        let symbols = "__print_symbolic(REC->reason, { 2, \"NOT_SPECIFIED\" }, { 12, \"NETFILTER_DROP\" }, { 13, \"OTHERHOST\" })";
+        // 6.10+: an `rx_sk` field moved `reason` to 36.
+        let new = field("void * rx_sk", 24) + &field("enum skb_drop_reason reason", 36) + symbols;
+        assert_eq!(drop_reason(&new), Some((36, 12)));
+        // 6.1.
+        let old = field("unsigned short protocol", 24)
+            + &field("enum skb_drop_reason reason", 28)
+            + symbols;
+        assert_eq!(drop_reason(&old), Some((28, 12)));
+        // 5.17 labels drops, but not firewall drops yet.
+        let early = field("enum skb_drop_reason reason", 28) + "{ 2, \"NO_SOCKET\" }";
+        assert_eq!(drop_reason(&early), None);
+        // 5.15 has no reason at all.
+        assert_eq!(drop_reason(&field("unsigned short protocol", 24)), None);
     }
 
     #[test]
