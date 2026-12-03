@@ -144,24 +144,13 @@ fn handle_audit(pid_filter: Option<u32>, vpn_only: bool, mode: OutputMode) -> i3
     if let Some(pid) = pid_filter {
         snapshots.retain(|s| s.pid == pid);
     }
-    let remotes: Vec<_> = snapshots
-        .iter()
-        .filter_map(|s| s.remote.map(|r| r.ip()).filter(|ip| !ip.is_unspecified()))
-        .collect();
-    let mut routed = crate::platform::Routes::route_interfaces_for(&remotes).into_iter();
-    for s in &mut snapshots {
-        if s.remote.is_some_and(|r| !r.ip().is_unspecified()) {
-            s.interface = routed
-                .next()
-                .and_then(|observed| observed.interface().map(str::to_string));
-        }
-    }
+    let tunnels: Vec<String> =
+        crate::control::scanner::get_active_profiles(&crate::config::profiles::load_profiles())
+            .into_iter()
+            .map(|session| session.details.interface)
+            .collect();
+    attribute_sockets(&mut snapshots, &tunnels);
     if vpn_only {
-        let tunnels: Vec<String> =
-            crate::control::scanner::get_active_profiles(&crate::config::profiles::load_profiles())
-                .into_iter()
-                .map(|session| session.details.interface)
-                .collect();
         snapshots.retain(|s| s.interface.as_ref().is_some_and(|i| tunnels.contains(i)));
     }
     snapshots.sort_by_key(|s| s.pid);
@@ -194,13 +183,14 @@ fn handle_audit(pid_filter: Option<u32>, vpn_only: bool, mode: OutputMode) -> i3
                     s.command.as_str()
                 };
                 println!(
-                    "{:<6} {:<width$} {:<5} {:<32} {:<32} {}",
+                    "{:<6} {:<width$} {:<5} {:<32} {:<32} {}{}",
                     pid,
                     command,
                     s.protocol,
                     s.local,
                     s.remote.map_or_else(|| "*".to_string(), |r| r.to_string()),
-                    s.interface.as_deref().unwrap_or("-")
+                    s.interface.as_deref().unwrap_or("-"),
+                    if s.leak { " LEAK" } else { "" }
                 );
             }
             0
@@ -211,6 +201,46 @@ fn handle_audit(pid_filter: Option<u32>, vpn_only: bool, mode: OutputMode) -> i3
         }
         OutputMode::Quiet => 0,
     }
+}
+
+/// Fill `interface` and `leak` of every socket with a remote.
+fn attribute_sockets(snapshots: &mut [crate::platform::SocketSnapshot], tunnels: &[String]) {
+    let remote_ip = |s: &crate::platform::SocketSnapshot| {
+        s.remote
+            .map(|r| r.ip().to_canonical())
+            .filter(|ip| !ip.is_unspecified())
+    };
+    let remotes: Vec<_> = snapshots.iter().filter_map(remote_ip).collect();
+    let mut routed = crate::platform::Routes::route_interfaces_for(&remotes).into_iter();
+    let owners = crate::platform::interface_addresses();
+    for s in snapshots {
+        if remote_ip(s).is_some() {
+            let route = routed
+                .next()
+                .and_then(|observed| observed.interface().map(str::to_string));
+            attribute_socket(s, route, &owners, tunnels);
+        }
+    }
+}
+
+/// A connected socket sends from its local address, so the interface owning
+/// that address carries it, whatever the routing table says now (macOS keeps
+/// a connection opened before the tunnel on Wi-Fi). The route answers only
+/// for sockets bound to any address.
+fn attribute_socket(
+    socket: &mut crate::platform::SocketSnapshot,
+    route: Option<String>,
+    owners: &[(String, std::net::IpAddr)],
+    tunnels: &[String],
+) {
+    let local = socket.local.ip().to_canonical();
+    let owner = owners
+        .iter()
+        .find(|(_, ip)| *ip == local)
+        .map(|(name, _)| name.clone());
+    socket.leak = route.as_ref().is_some_and(|r| tunnels.contains(r))
+        && owner.as_ref().is_some_and(|o| !tunnels.contains(o));
+    socket.interface = owner.or(route);
 }
 
 // ── Connection ──────────────────────────────────────────────────────────
@@ -868,6 +898,46 @@ fn handle_completions(shell: clap_complete::Shell) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn socket_interface_comes_from_its_local_address() {
+        let owners = [
+            ("en0".to_string(), "192.168.1.5".parse().unwrap()),
+            ("utun4".to_string(), "10.8.0.2".parse().unwrap()),
+        ];
+        let tunnels = ["utun4".to_string()];
+        let socket = |local: &str| crate::platform::SocketSnapshot {
+            pid: 1,
+            command: "curl".into(),
+            local: local.parse().unwrap(),
+            remote: Some("1.1.1.1:443".parse().unwrap()),
+            protocol: crate::platform::SocketProtocol::Tcp,
+            interface: None,
+            leak: false,
+        };
+        let attributed = |local: &str, route: &str| {
+            let mut s = socket(local);
+            attribute_socket(&mut s, Some(route.into()), &owners, &tunnels);
+            (s.interface.unwrap(), s.leak)
+        };
+
+        assert_eq!(
+            attributed("10.8.0.2:5000", "utun4"),
+            ("utun4".into(), false)
+        );
+        // Opened on Wi-Fi before the tunnel came up: still on Wi-Fi.
+        assert_eq!(
+            attributed("192.168.1.5:5000", "utun4"),
+            ("en0".into(), true)
+        );
+        assert_eq!(
+            attributed("[::ffff:192.168.1.5]:5000", "utun4"),
+            ("en0".into(), true)
+        );
+        // The VPN server's own connection is routed outside the tunnel.
+        assert_eq!(attributed("192.168.1.5:5000", "en0"), ("en0".into(), false));
+        assert_eq!(attributed("0.0.0.0:5000", "utun4"), ("utun4".into(), false));
+    }
 
     /// A connect that times out at the tunnel exits 6, as one that outlives
     /// the CLI's own wait does.

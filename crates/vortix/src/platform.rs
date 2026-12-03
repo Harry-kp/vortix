@@ -849,9 +849,60 @@ pub struct SocketSnapshot {
     pub remote: Option<SocketAddr>,
     /// Transport protocol.
     pub protocol: SocketProtocol,
-    /// Interface that routes the remote end (e.g. `en0`, `utun4`); filled
-    /// by `vortix audit`, `None` for sockets with no remote.
+    /// Interface that carries the socket (e.g. `en0`, `utun4`): the one that
+    /// owns its local address, else the route to the remote. Filled by
+    /// `vortix audit`; `None` for sockets with no remote.
     pub interface: Option<String>,
+    /// The route to the remote goes into a Vortix tunnel, but the socket
+    /// sends from another interface: its traffic skips the tunnel.
+    pub leak: bool,
+}
+
+/// Every address assigned to an interface, as `(interface, address)`.
+#[must_use]
+pub fn interface_addresses() -> Vec<(String, std::net::IpAddr)> {
+    let mut out = Vec::new();
+    // SAFETY: getifaddrs allocates a linked list we release with freeifaddrs;
+    // every entry and its name/address pointers stay valid until then.
+    // Each sockaddr is read unaligned as the struct its family names.
+    #[allow(unsafe_code)]
+    unsafe {
+        let mut ifap: *mut libc::ifaddrs = std::ptr::null_mut();
+        if libc::getifaddrs(&raw mut ifap) != 0 {
+            return out;
+        }
+        let mut current = ifap;
+        while let Some(entry) = current.as_ref() {
+            current = entry.ifa_next;
+            if entry.ifa_name.is_null() || entry.ifa_addr.is_null() {
+                continue;
+            }
+            let ip = match i32::from((*entry.ifa_addr).sa_family) {
+                libc::AF_INET => std::net::IpAddr::from(
+                    entry
+                        .ifa_addr
+                        .cast::<libc::sockaddr_in>()
+                        .read_unaligned()
+                        .sin_addr
+                        .s_addr
+                        .to_ne_bytes(),
+                ),
+                libc::AF_INET6 => std::net::IpAddr::from(
+                    entry
+                        .ifa_addr
+                        .cast::<libc::sockaddr_in6>()
+                        .read_unaligned()
+                        .sin6_addr
+                        .s6_addr,
+                ),
+                _ => continue,
+            };
+            let name = std::ffi::CStr::from_ptr(entry.ifa_name);
+            out.push((name.to_string_lossy().into_owned(), ip));
+        }
+        libc::freeifaddrs(ifap);
+    }
+    out
 }
 
 /// Errors produced by a socket-audit snapshot.
@@ -1103,6 +1154,7 @@ mod tests {
             remote: Some("8.8.8.8:443".parse().unwrap()),
             protocol: SocketProtocol::Tcp,
             interface: Some("en0".into()),
+            leak: false,
         };
         let json = serde_json::to_string(&snap).unwrap();
         let back: SocketSnapshot = serde_json::from_str(&json).unwrap();
@@ -1118,6 +1170,7 @@ mod tests {
             remote: None,
             protocol: SocketProtocol::Tcp,
             interface: None,
+            leak: false,
         };
         let json = serde_json::to_string(&snap).unwrap();
         // Listening sockets serialize remote as null
@@ -1135,6 +1188,17 @@ mod tests {
                 "returned path's filename should be `sh`: {path:?}"
             );
         }
+    }
+
+    #[test]
+    fn interface_addresses_include_loopback() {
+        let localhost = std::net::IpAddr::from([127, 0, 0, 1]);
+        let all = interface_addresses();
+        assert!(
+            all.iter()
+                .any(|(name, ip)| *ip == localhost && name.starts_with("lo")),
+            "{all:?}"
+        );
     }
 
     #[test]

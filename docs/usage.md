@@ -316,6 +316,12 @@ vortix completions zsh             # bash, zsh, fish, elvish, powershell
 vortix update                      # runs `cargo install vortix --force`
 ```
 
+`vortix audit` names the interface that owns each socket's local address, since an open connection
+keeps sending from it: on macOS a connection opened before the VPN came up stays on Wi-Fi.
+`LEAK` (JSON `"leak": true`) marks a socket whose destination is routed into a Vortix tunnel but
+that sends from another interface, so its traffic skips the tunnel: an app bound to that interface,
+or a connection opened before the VPN came up (reconnecting it moves it into the tunnel).
+
 `vortix completions <shell>` prints the script to stdout. Save it where your shell looks for
 completions, then start a new shell:
 
