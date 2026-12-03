@@ -543,7 +543,93 @@ struct PanelState {
     killswitch_mode: KillSwitchMode,
     killswitch_state: KillSwitchState,
     encryption: String,
+    /// The last app check; `None` until one lands while a tunnel is up.
+    apps: Option<AppsSummary>,
 }
+
+/// Apps by what their connections do; an app with several statuses counts
+/// under its worst one.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct AppsSummary {
+    leaking: Vec<String>,
+    blocked: usize,
+    in_vpn: usize,
+    /// Packets the kill switch stopped per program, most first (Linux).
+    stopped: Vec<(String, u64)>,
+}
+
+impl AppsSummary {
+    fn of(app: &App) -> Option<Self> {
+        use crate::platform::SocketStatus;
+        app.runtime.last_apps_check?;
+        let mut worst: std::collections::BTreeMap<&str, SocketStatus> =
+            std::collections::BTreeMap::new();
+        for s in &app.runtime.apps {
+            let Some(status) = s.status else { continue };
+            let name = if s.command.is_empty() {
+                "-"
+            } else {
+                s.command.as_str()
+            };
+            worst
+                .entry(name)
+                .and_modify(|w| *w = (*w).min(status))
+                .or_insert(status);
+        }
+        let mut summary = Self {
+            stopped: app.runtime.apps_stopped.clone(),
+            ..Self::default()
+        };
+        for (name, status) in worst {
+            match status {
+                SocketStatus::Leak => summary.leaking.push(name.to_string()),
+                SocketStatus::Blocked => summary.blocked += 1,
+                SocketStatus::InTunnel => summary.in_vpn += 1,
+                _ => {}
+            }
+        }
+        Some(summary)
+    }
+
+    /// "It stopped 52 packets from 3 apps: dropbox 37, chrome 12, curl 3."
+    fn stops(&self) -> Option<String> {
+        let total: u64 = self.stopped.iter().map(|(_, packets)| packets).sum();
+        match self.stopped.as_slice() {
+            [] => None,
+            [(one, _)] => Some(format!("It stopped {total} packets from {one}.")),
+            many => Some(format!(
+                "It stopped {total} packets from {} apps: {}.",
+                many.len(),
+                many.iter()
+                    .map(|(name, packets)| format!("{name} {packets}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )),
+        }
+    }
+
+    fn value(&self) -> String {
+        match self.leaking.as_slice() {
+            [] if self.blocked > 0 => format!("{} blocked", self.blocked),
+            [] => format!("{} in VPN", self.in_vpn),
+            [one] => format!("{one} leaks"),
+            many => format!("{} apps leak", many.len()),
+        }
+    }
+}
+
+fn push_apps_row(lines: &mut Vec<Line<'static>>, apps: Option<&AppsSummary>, w: usize) {
+    let Some(apps) = apps else { return };
+    if apps.leaking.is_empty() {
+        lines.push(audit_row("Apps", &apps.value(), Sigil::OkMuted, w));
+    } else {
+        lines.push(audit_row("Apps", &apps.value(), Sigil::AlarmError, w));
+        lines.extend(alarm_subline(APPS_LEAK_HINT, w));
+    }
+}
+
+/// Where to look and what to do about a leaking app.
+const APPS_LEAK_HINT: &str = "flip Throughput (f) to see them";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum IpStatus {
@@ -723,8 +809,9 @@ fn verdict_for_protected(app: &App, primary_snap: Option<&TunnelView>) -> Verdic
     // opposite of what the panel found: with an IPv4-only tunnel every
     // IPv6-reachable site still sees their real address.
     let v6_leaking = derive_ipv6_row_status(app) == Ipv6RowStatus::Leaking;
+    let apps_leaking = AppsSummary::of(app).is_some_and(|apps| !apps.leaking.is_empty());
 
-    if ip_leaking || v6_leaking || dns_unverified || ks_alarm || cipher_insecure {
+    if ip_leaking || v6_leaking || dns_unverified || ks_alarm || cipher_insecure || apps_leaking {
         Verdict::Partial
     } else {
         Verdict::Protected
@@ -950,6 +1037,7 @@ fn collect_state(app: &App, primary_snap: Option<&TunnelView>, inner_width: u16)
         killswitch_mode: app.control_snapshot.kill_switch,
         killswitch_state: app.control_snapshot.kill_switch_state,
         encryption,
+        apps: AppsSummary::of(app),
     }
 }
 
@@ -1032,6 +1120,7 @@ fn build_protected_audit(s: &PanelState) -> Vec<Line<'static>> {
     }
 
     push_killswitch_row(&mut lines, s.killswitch_mode, s.killswitch_state, w);
+    push_apps_row(&mut lines, s.apps.as_ref(), w);
 
     let cipher_strength = classify_cipher(&s.encryption);
     let encryption_value = format!("{} · {}", s.encryption, cipher_strength.label());
@@ -1092,6 +1181,7 @@ fn build_partial_audit(s: &PanelState) -> Vec<Line<'static>> {
     }
 
     push_killswitch_row(&mut lines, s.killswitch_mode, s.killswitch_state, w);
+    push_apps_row(&mut lines, s.apps.as_ref(), w);
 
     if s.encryption != "N/A" {
         let cipher_strength = classify_cipher(&s.encryption);
@@ -1329,6 +1419,9 @@ fn build_evidence(app: &App, s: &PanelState) -> Vec<Line<'static>> {
     );
     let mut kill_switch = reading("Kill switch", &value, None, w);
     kill_switch.extend(explain(mode.one_liner(), w));
+    if let Some(stops) = s.apps.as_ref().and_then(AppsSummary::stops) {
+        kill_switch.extend(explain(&stops, w));
+    }
     let mut sections = vec![
         (
             derive_ip_status(app) != IpStatus::Masked || s.ipv6_status == Ipv6RowStatus::Leaking,
@@ -1340,6 +1433,18 @@ fn build_evidence(app: &App, s: &PanelState) -> Vec<Line<'static>> {
         ),
         (kill_switch_alarm(app), kill_switch),
     ];
+    if let Some(apps) = &s.apps {
+        let mut lines = reading("Apps", &apps.value(), None, w);
+        if !apps.leaking.is_empty() {
+            let advice = format!(
+                "{} send outside the VPN. Restart them, or set the kill switch to {} (K) to block it.",
+                apps.leaking.join(", "),
+                KillSwitchMode::AlwaysOn.display_name()
+            );
+            lines.extend(explain(&advice, w));
+        }
+        sections.push((!apps.leaking.is_empty(), lines));
+    }
     if s.encryption != "N/A" {
         let strength = classify_cipher(&s.encryption);
         let value = format!("{} · {}", s.encryption, strength.label());
@@ -1507,6 +1612,7 @@ mod tests {
             killswitch_mode: KillSwitchMode::AlwaysOn,
             killswitch_state: KillSwitchState::Blocking,
             encryption: "ChaCha20-Poly1305".to_string(),
+            apps: None,
             egress_age: Some(Duration::from_secs(3)),
             dns_age: Some(Duration::from_secs(3)),
             ipv6_age: Some(Duration::from_secs(3)),
@@ -1748,6 +1854,71 @@ mod tests {
                 assert!(out.contains("Updated"), "height {height}:\n{out}");
             }
         }
+    }
+
+    #[test]
+    fn a_leaking_app_takes_protected_down_to_partial_and_is_named() {
+        let mut app = App::new_test();
+        let view = crate::app::connection::test_view("alpha", Phase::Up);
+        let id = view.profile_id.clone();
+        app.set_tunnels_for_test(vec![view], Some(id));
+        let snapshot = std::sync::Arc::make_mut(&mut app.control_snapshot);
+        snapshot.kill_switch = KillSwitchMode::AlwaysOn;
+        snapshot.kill_switch_state = KillSwitchState::Blocking;
+        snapshot.dns.status = crate::control::DnsSecurityStatus::Protected;
+        app.runtime.real_ip = Some("198.51.100.1".into());
+        app.runtime.public_ip = "203.0.113.5".into();
+        app.runtime.last_apps_check = Some(Instant::now());
+        let connection = |command: &str, status| crate::platform::SocketSnapshot {
+            pid: 1,
+            command: command.into(),
+            local: "192.168.1.5:5000".parse().unwrap(),
+            remote: Some("1.1.1.1:443".parse().unwrap()),
+            protocol: crate::platform::SocketProtocol::Tcp,
+            interface: Some("en0".into()),
+            status: Some(status),
+        };
+        app.runtime.apps = vec![connection("curl", crate::platform::SocketStatus::InTunnel)];
+        let out = render_to_string(&app, 60, 22);
+        assert!(
+            out.contains("PROTECTED") && out.contains("1 in VPN"),
+            "{out}"
+        );
+
+        app.runtime
+            .apps
+            .push(connection("dropbox", crate::platform::SocketStatus::Leak));
+        let out = render_to_string(&app, 60, 22);
+        assert!(
+            out.contains("PARTIAL") && out.contains("dropbox leaks"),
+            "{out}"
+        );
+        flipped(&mut app);
+        let out = render_to_string(&app, 60, 22);
+        assert!(out.contains("dropbox send outside the VPN"), "{out}");
+    }
+
+    #[test]
+    fn the_evidence_counts_what_the_kill_switch_stopped_per_app() {
+        let mut app = App::new_test();
+        let view = crate::app::connection::test_view("alpha", Phase::Up);
+        let id = view.profile_id.clone();
+        app.set_tunnels_for_test(vec![view], Some(id));
+        let snapshot = std::sync::Arc::make_mut(&mut app.control_snapshot);
+        snapshot.kill_switch = KillSwitchMode::AlwaysOn;
+        snapshot.kill_switch_state = KillSwitchState::Blocking;
+        app.runtime.last_apps_check = Some(Instant::now());
+        flipped(&mut app);
+        let out = render_to_string(&app, 60, 40);
+        assert!(
+            !out.contains("It stopped"),
+            "nothing stopped, nothing said: {out}"
+        );
+
+        app.runtime.apps_stopped = vec![("dropbox".into(), 37), ("curl".into(), 3)];
+        let out = render_to_string(&app, 60, 40);
+        assert!(out.contains("It stopped 40 packets from 2 apps"), "{out}");
+        assert!(out.contains("dropbox 37, curl 3"), "{out}");
     }
 
     #[test]

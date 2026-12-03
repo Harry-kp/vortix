@@ -107,6 +107,8 @@ pub fn handle_command(
 #[derive(Serialize)]
 struct AuditData {
     sockets: Vec<crate::platform::SocketSnapshot>,
+    /// False without root: no socket has a `status` then.
+    tunnels_visible: bool,
 }
 
 fn handle_audit(pid_filter: Option<u32>, vpn_only: bool, mode: OutputMode) -> i32 {
@@ -141,28 +143,13 @@ fn handle_audit(pid_filter: Option<u32>, vpn_only: bool, mode: OutputMode) -> i3
         }
     };
 
+    let host = crate::control::apps::Host::observe(&crate::config::profiles::load_profiles());
+    crate::control::apps::classify(&mut snapshots, &host);
     if let Some(pid) = pid_filter {
         snapshots.retain(|s| s.pid == pid);
     }
-    let remotes: Vec<_> = snapshots
-        .iter()
-        .filter_map(|s| s.remote.map(|r| r.ip()).filter(|ip| !ip.is_unspecified()))
-        .collect();
-    let mut routed = crate::platform::Routes::route_interfaces_for(&remotes).into_iter();
-    for s in &mut snapshots {
-        if s.remote.is_some_and(|r| !r.ip().is_unspecified()) {
-            s.interface = routed
-                .next()
-                .and_then(|observed| observed.interface().map(str::to_string));
-        }
-    }
     if vpn_only {
-        let tunnels: Vec<String> =
-            crate::control::scanner::get_active_profiles(&crate::config::profiles::load_profiles())
-                .into_iter()
-                .map(|session| session.details.interface)
-                .collect();
-        snapshots.retain(|s| s.interface.as_ref().is_some_and(|i| tunnels.contains(i)));
+        snapshots.retain(|s| s.status == Some(crate::platform::SocketStatus::InTunnel));
     }
     snapshots.sort_by_key(|s| s.pid);
 
@@ -175,8 +162,8 @@ fn handle_audit(pid_filter: Option<u32>, vpn_only: bool, mode: OutputMode) -> i3
                 .unwrap_or(0)
                 .clamp(7, 32);
             println!(
-                "{:<6} {:<width$} {:<5} {:<32} {:<32} IFACE",
-                "PID", "COMMAND", "PROTO", "LOCAL", "REMOTE"
+                "{:<6} {:<width$} {:<5} {:<32} {:<32} {:<8} STATUS",
+                "PID", "COMMAND", "PROTO", "LOCAL", "REMOTE", "IFACE"
             );
             for s in &snapshots {
                 // An unresolved owner came out as a bare `0`, which reads as
@@ -194,19 +181,30 @@ fn handle_audit(pid_filter: Option<u32>, vpn_only: bool, mode: OutputMode) -> i3
                     s.command.as_str()
                 };
                 println!(
-                    "{:<6} {:<width$} {:<5} {:<32} {:<32} {}",
+                    "{:<6} {:<width$} {:<5} {:<32} {:<32} {:<8} {}",
                     pid,
                     command,
                     s.protocol,
                     s.local,
                     s.remote.map_or_else(|| "*".to_string(), |r| r.to_string()),
-                    s.interface.as_deref().unwrap_or("-")
+                    s.interface.as_deref().unwrap_or("-"),
+                    s.status.map_or("-", crate::platform::SocketStatus::label)
+                );
+            }
+            if !host.tunnels_visible {
+                println!(
+                    "\n? STATUS unknown: VPN tunnels are only visible to root. Run: {}",
+                    crate::cli::output::sudo_command(&["audit"])
                 );
             }
             0
         }
         OutputMode::Json => {
-            print_success(mode, "audit", &AuditData { sockets: snapshots }, vec![]);
+            let data = AuditData {
+                sockets: snapshots,
+                tunnels_visible: host.tunnels_visible,
+            };
+            print_success(mode, "audit", &data, vec![]);
             0
         }
         OutputMode::Quiet => 0,

@@ -30,10 +30,10 @@ pub enum FocusedPanel {
 }
 
 impl FocusedPanel {
-    /// Whether `f` flips this panel to the face explaining its front.
+    /// Whether `f` flips this panel to its back face.
     #[must_use]
     pub fn flips(&self) -> bool {
-        matches!(self, Self::ConnectionDetails | Self::Security)
+        matches!(self, Self::ConnectionDetails | Self::Security | Self::Chart)
     }
 
     /// What its back shows, for the footer and the action menu.
@@ -41,6 +41,7 @@ impl FocusedPanel {
     pub const fn flip_label(&self) -> &'static str {
         match self {
             Self::ConnectionDetails => "Routes",
+            Self::Chart => "Apps",
             _ => "Why",
         }
     }

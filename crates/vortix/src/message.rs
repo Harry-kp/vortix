@@ -124,6 +124,11 @@ pub enum Message {
     Quit,
     /// Background telemetry update
     Telemetry(TelemetryUpdate),
+    /// Which tunnel each app's connections use, read under tunnel `epoch`.
+    Apps {
+        epoch: u64,
+        check: Result<crate::control::apps::Check, String>,
+    },
     /// Periodic heartbeat tick
     Tick,
     /// Terminal resize event
@@ -352,10 +357,11 @@ mod tests {
     }
 
     #[test]
-    fn test_chart_actions_zoom_only() {
+    fn test_chart_actions_zoom_and_flip() {
         let actions = get_single_actions(&FocusedPanel::Chart);
-        assert_eq!(actions.len(), 1);
+        assert_eq!(actions.len(), 2);
         assert!(actions.iter().any(|a| a.key == "z")); // zoom
+        assert!(actions.iter().any(|a| a.key == "f")); // flip to apps
     }
 
     #[test]

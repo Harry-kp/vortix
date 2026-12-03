@@ -30,6 +30,14 @@ else
   step "clippy (linux target) skipped: run 'rustup target add x86_64-unknown-linux-gnu' on macOS"
 fi
 
+if command -v bpf-linker >/dev/null; then
+  step "eBPF probe"
+  scripts/build-probe.sh
+  git diff --exit-code -- crates/vortix/src/linux/connects.bpf.o
+else
+  step "eBPF probe skipped: needs bpf-linker 0.11.1 (see scripts/build-probe.sh)"
+fi
+
 if ! $quick; then
   step "release build"; cargo build --release -p vortix --locked
   # Same budget CI enforces on aarch64-apple-darwin (integration-tests.yml).

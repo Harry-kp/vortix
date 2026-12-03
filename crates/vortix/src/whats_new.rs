@@ -103,7 +103,7 @@ pub const RELEASES: &[Release] = &[
         ],
     },
     Release {
-        version: "0.6.1",
+        version: "0.7.0",
         steps: &[Step {
             os: Os::Any,
             when: When::Always,
@@ -111,7 +111,11 @@ pub const RELEASES: &[Release] = &[
             why: "Vortix now refuses OpenVPN lines that write files or run commands as root or read credentials only root can read, and OpenVPN or WireGuard lines it cannot read. Edit the file, then delete the profile and import it again. Skip this if every profile connects.",
             commands: &[],
         }],
-        highlights: &["`vortix down` with nothing connected also lifts a block-on-drop block."],
+        highlights: &[
+            "See which apps skip your VPN: press f on the Throughput panel, or run `sudo vortix audit`.",
+            "On Linux, even a one-second leak or a single DNS lookup around the VPN is caught, and the kill switch shows what it stopped.",
+            "`vortix down` with nothing connected also lifts a block-on-drop block.",
+        ],
     },
 ];
 
@@ -298,7 +302,7 @@ mod tests {
     fn only_releases_after_the_recorded_version_are_shown() {
         assert_eq!(releases_since("0.4.3", "0.5.0").len(), 1);
         assert!(releases_since("0.5.0", "0.5.0").is_empty());
-        assert_eq!(releases_since("0.6.0", "0.6.1").len(), 1);
+        assert_eq!(releases_since("0.6.0", "0.7.0").len(), 1);
         assert!(releases_since("0.4.3", "0.4.3").is_empty());
     }
 

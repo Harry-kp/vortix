@@ -1990,6 +1990,77 @@ fn routine_packet_loss_and_jitter_samples_do_not_flood_the_event_log() {
         .all(|entry| entry.category == "NET"));
 }
 
+/// An app's leak is logged once, however many connections it has and checks it spans.
+#[test]
+fn each_leaking_app_is_logged_once() {
+    use crate::platform::{SocketProtocol, SocketSnapshot, SocketStatus};
+    let mut app = test_app();
+    let leak = |port| SocketSnapshot {
+        pid: 9,
+        command: "leaky-test-app".into(),
+        local: "192.168.1.5:5000".parse().unwrap(),
+        remote: Some(std::net::SocketAddr::new("1.1.1.1".parse().unwrap(), port)),
+        protocol: SocketProtocol::Tcp,
+        interface: Some("en0".into()),
+        status: Some(SocketStatus::Leak),
+    };
+    let epoch = app.runtime.telemetry_epoch;
+    app.handle_message(Message::Apps {
+        epoch,
+        check: Ok(crate::control::apps::Check {
+            open: vec![leak(443), leak(80)],
+            ..Default::default()
+        }),
+    });
+    app.handle_message(Message::Apps {
+        epoch,
+        check: Ok(crate::control::apps::Check {
+            open: vec![leak(443)],
+            ..Default::default()
+        }),
+    });
+    let logged = crate::logger::get_logs()
+        .iter()
+        .filter(|entry| entry.message.contains("leaky-test-app"))
+        .count();
+    assert_eq!(logged, 1);
+}
+
+/// A connection too short for a check stays in the Apps view for a minute.
+#[test]
+fn a_closed_connection_stays_listed_for_a_minute() {
+    use crate::platform::{SocketProtocol, SocketSnapshot, SocketStatus};
+    let mut app = test_app();
+    let dns = SocketSnapshot {
+        pid: 9,
+        command: "dig".into(),
+        local: "192.168.1.5:0".parse().unwrap(),
+        remote: Some("1.1.1.1:53".parse().unwrap()),
+        protocol: SocketProtocol::Udp,
+        interface: Some("en0".into()),
+        status: Some(SocketStatus::Leak),
+    };
+    let epoch = app.runtime.telemetry_epoch;
+    let check = |app: &mut App, closed: Vec<SocketSnapshot>| {
+        app.handle_message(Message::Apps {
+            epoch,
+            check: Ok(crate::control::apps::Check {
+                closed,
+                ..Default::default()
+            }),
+        });
+    };
+    check(&mut app, vec![dns]);
+    check(&mut app, Vec::new());
+    assert_eq!(app.runtime.apps.len(), 1, "still listed at the next check");
+    let minute_ago = std::time::Instant::now()
+        .checked_sub(constants::APPS_KEEP_CLOSED)
+        .unwrap();
+    app.runtime.apps_closed[0].0 = minute_ago;
+    check(&mut app, Vec::new());
+    assert!(app.runtime.apps.is_empty(), "gone after a minute");
+}
+
 #[test]
 fn theme_toggle_persists_restyles_cached_content_and_reports_success() {
     let temp = tempfile::tempdir().unwrap();
@@ -2736,14 +2807,14 @@ fn declining_a_late_takeover_disconnects_the_new_tunnel() {
     assert!(declined());
 }
 
-/// The Chart has no second face: `f` there changes nothing.
+/// `f` turns the Throughput chart over to the apps using each tunnel.
 #[test]
-fn f_leaves_the_chart_unflipped() {
+fn f_flips_the_chart_to_its_apps() {
     let mut app = test_app();
     app.focused_panel = FocusedPanel::Chart;
     app.handle_message(Message::ToggleFlip);
-    assert!(!app.has_active_animation());
-    assert!(!app.is_flipped(&FocusedPanel::Chart));
+    assert!(app.has_active_animation());
+    assert!(app.flip_states.contains_key(&FocusedPanel::Chart));
 }
 
 fn with_action(app: &mut App, name: &str, text: Option<&str>) {

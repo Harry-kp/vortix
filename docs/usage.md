@@ -38,7 +38,7 @@ with code 4 and "Another Vortix process is managing VPN state". Quit the dashboa
 | `j` `k` / `↓` `↑`, `g` `G`, `PgUp` `PgDn` | Move through the list |
 | `Tab` / `Shift-Tab`, `l` / `h`, `F1`–`F5` | Move between panels (Profiles, Details, Chart, Security, Logs) |
 | `z` | Zoom the focused panel |
-| `f` | Flip Details to the focused tunnel's routes and peers, or Security to why its verdict says that ([Flip side](#flip-side)); in the Logs panel, cycle the source |
+| `f` | Flip Details to the focused tunnel's routes and peers, Security to why its verdict says that, or Throughput to the apps using each tunnel ([Flip side](#flip-side)); in the Logs panel, cycle the source |
 | `x` / `b` | Action menu / bulk actions |
 | `R` / `v` / `Del` | Rename / view config (keys, passwords and inline OpenVPN secrets masked; a NetBird profile adds its client's settings from the server) / delete the focused profile |
 | `a` / `A` | Save / clear OpenVPN credentials |
@@ -72,7 +72,7 @@ line is the verdict:
 
 | Verdict | Meaning |
 |---|---|
-| `PROTECTED` | A full tunnel is up, your real address is hidden, DNS goes through the tunnel, the kill switch is on and working, and the cipher is not broken |
+| `PROTECTED` | A full tunnel is up, your real address is hidden, DNS goes through the tunnel, the kill switch is on and working, the cipher is not broken, and no app's connections go around the tunnel |
 | `PARTIAL` | A tunnel is up but one of those checks fails, or only split tunnels are up |
 | `⚠ EXPOSED` | No tunnel is up: sites see your real address |
 
@@ -87,6 +87,7 @@ not measured yet.
 | DNS | The resolver in use. `Unverified`: the tunnel's resolvers could not be applied. `Not provided`: the profile sets none, so queries use your normal resolver |
 | Killswitch | The mode, or `VPN dropped` (blocking after a drop; press `r` to reconnect), `Degraded` (the firewall rules could not be verified) or `off — not protecting` |
 | Encryption | The cipher and its grade: `modern AEAD`, `strong`, `deprecated` or `INSECURE` |
+| Apps | While a tunnel is up: how many apps use it (`12 in VPN`), or how many the kill switch stops (`2 blocked`). `dropbox leaks` (or `3 apps leak`) when an app sends outside the tunnel it is meant for; flip Throughput (`f`) to see them. Checked every 3 seconds, as `vortix audit` does |
 
 In a narrow panel (an 80-column terminal) the rows use short labels, so an address fits:
 `Real`, `Exit` (`Real6`, `Exit6` for IPv6), `Loc`, `DNS`, `KS` and `Enc`. When rows still do
@@ -98,10 +99,11 @@ The footer gives the age of the readings (`Updated 12s ago`); a reading too old 
 
 ### Flip side
 
-`f` turns Details over to show where the focused profile's traffic goes, and Security over to
-show why its verdict says what it does. Details has `[f] routes & peers` in its bottom border once
-the focused profile is connected; Security has `[f] why` when the verdict is `PARTIAL` or
-`EXPOSED`.
+`f` turns Details over to show where the focused profile's traffic goes, Security over to
+show why its verdict says what it does, and Throughput over to the apps using each tunnel.
+Details has `[f] routes & peers` in its bottom border once the focused profile is connected;
+Security has `[f] why` when the verdict is `PARTIAL` or `EXPOSED`; Throughput has `[f] apps`
+while a tunnel is up.
 
 - **Routes & peers** (Details): the focused profile's tunnel, the same layout for every VPN,
   peers first. Peers: a mesh network's peers, connected first, then idle (online, connected to when
@@ -113,8 +115,22 @@ the focused profile is connected; Security has `[f] why` when the verdict is `PA
   scrolls with `j`/`k`, with the same scrollbar as the Logs panel.
 - **Evidence** (Security): each reading behind the verdict with its age: exit and real
   addresses, the resolvers the tunnel asked for against the ones in use, the kill switch
-  with what it does, and the cipher. The failing checks come first; when they do not all fit, the last line says
-  `… z shows all`.
+  with what it does, the cipher, and the apps. The failing checks come first; when they do not all fit, the last line says
+  `… z shows all`. A leaking app is named here, with what to do: restart it, or set the kill
+  switch to `VPN-only` to block it. On Linux, while the kill switch blocks, it also says how many
+  packets the firewall dropped and from which apps (`It stopped 40 packets from 2 apps: dropbox 37, curl 3.`);
+  another firewall's drops in that time count too, and connections opened before the tunnel came
+  up do not.
+- **Apps** (Throughput): one line per app and interface with its status (the same as
+  [`vortix audit`](#diagnostics): `LEAK`, `blocked`, `vpn`, `vpn itself`, `incoming`, `direct`)
+  and how many connections it has, leaks first (on Linux a `blocked` line also says how many packets
+  the kill switch stopped: `blocked  37 stopped`); connections within this machine, and closed ones
+  no app owns any more, are left out; a connection too short for a check stays listed for a minute. Each app that starts leaking is logged once in the Event Log. Checked every 3 seconds while a tunnel is
+  up. On Linux, connections are also caught as they start (an eBPF probe): TCP when it connects,
+  UDP (DNS, QUIC, calls) when it first sends to an address, so short ones are listed too, and a DNS
+  lookup around the VPN shows under the app that made it. On macOS a connection shorter than 3
+  seconds can be missed. Containers and VMs have their own network: their open connections are
+  not listed, and on Linux their short ones are judged by this machine's routes. Scrolls with `j`/`k`.
 
 ### Logs
 
@@ -315,6 +331,23 @@ vortix audit                       # which process sockets use which interface (
 vortix completions zsh             # bash, zsh, fish, elvish, powershell
 vortix update                      # runs `cargo install vortix --force`
 ```
+
+`vortix audit` lists every open connection with the interface it sends from (the one that owns
+its local address: on macOS a connection opened before the VPN came up stays on Wi-Fi) and a
+STATUS (JSON `status`):
+
+| STATUS | JSON | Meaning |
+|---|---|---|
+| `vpn` | `in_tunnel` | Uses a Vortix tunnel. |
+| `LEAK` | `leak` | Meant for a tunnel (its route goes into one, or a full tunnel is up and it goes to the internet) but sends from another interface: an app bound to Wi-Fi, a connection opened before the VPN came up (reconnecting it fixes that), or IPv6 beside an IPv4-only tunnel. |
+| `blocked` | `blocked` | Would leak, and the kill switch drops it. |
+| `incoming` | `incoming` | Accepted from outside, such as an SSH session into this machine. |
+| `vpn itself` | `vpn_process` | A tunnel's own process reaching its server. |
+| `direct` | `direct` | Not meant for a tunnel: this machine, the local network, or outside a split tunnel. |
+
+Without root the tunnels cannot be seen, so STATUS is empty and JSON `tunnels_visible` is
+`false`. `--vpn-only` keeps the `vpn` rows. Container and VM traffic has its own network
+namespace and is not listed; a connection that opens and closes between two runs is not seen.
 
 `vortix completions <shell>` prints the script to stdout. Save it where your shell looks for
 completions, then start a new shell:

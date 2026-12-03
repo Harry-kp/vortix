@@ -5,6 +5,7 @@
 //! ([`tunnels`]), and after every change moves the host to
 //! [`plan::plan`]'s answer through [`net`].
 
+pub mod apps;
 pub mod dns;
 mod engine;
 pub mod killswitch;

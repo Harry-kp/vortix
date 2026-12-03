@@ -100,6 +100,7 @@ fn parse_one_line(
         },
         protocol: proto,
         interface: None,
+        status: None,
     })
 }
 

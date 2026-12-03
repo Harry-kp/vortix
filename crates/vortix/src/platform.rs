@@ -849,9 +849,112 @@ pub struct SocketSnapshot {
     pub remote: Option<SocketAddr>,
     /// Transport protocol.
     pub protocol: SocketProtocol,
-    /// Interface that routes the remote end (e.g. `en0`, `utun4`); filled
-    /// by `vortix audit`, `None` for sockets with no remote.
+    /// Interface that carries the socket (e.g. `en0`, `utun4`): the one that
+    /// owns its local address, else the route to the remote. Filled by
+    /// `control::apps::classify`; `None` for sockets with no remote.
     pub interface: Option<String>,
+    /// Whether its traffic uses a Vortix tunnel; `None` for sockets with no
+    /// remote, or when the tunnels could not be seen (without root).
+    pub status: Option<SocketStatus>,
+}
+
+/// Whether a connection's traffic uses a Vortix tunnel, most urgent first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SocketStatus {
+    /// Meant for a tunnel, but sends from another interface.
+    Leak,
+    /// Meant for a tunnel or the internet, and the kill switch drops it.
+    Blocked,
+    /// Sends from a tunnel's address.
+    InTunnel,
+    /// Accepted from outside, e.g. an SSH session into this machine.
+    Incoming,
+    /// Belongs to a tunnel's own process (its server or control connection).
+    VpnProcess,
+    /// Not meant for a tunnel: the local network, or outside a split tunnel.
+    Direct,
+}
+
+impl SocketStatus {
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::InTunnel => "vpn",
+            Self::Leak => "LEAK",
+            Self::Blocked => "blocked",
+            Self::Incoming => "incoming",
+            Self::VpnProcess => "vpn itself",
+            Self::Direct => "direct",
+        }
+    }
+}
+
+/// Every address assigned to an interface, as `(interface, address)`.
+#[must_use]
+pub fn interface_addresses() -> Vec<(String, std::net::IpAddr)> {
+    let mut out = Vec::new();
+    // SAFETY: getifaddrs allocates a linked list we release with freeifaddrs;
+    // every entry and its name/address pointers stay valid until then.
+    // Each sockaddr is read unaligned as the struct its family names.
+    #[allow(unsafe_code)]
+    unsafe {
+        let mut ifap: *mut libc::ifaddrs = std::ptr::null_mut();
+        if libc::getifaddrs(&raw mut ifap) != 0 {
+            return out;
+        }
+        let mut current = ifap;
+        while let Some(entry) = current.as_ref() {
+            current = entry.ifa_next;
+            if entry.ifa_name.is_null() || entry.ifa_addr.is_null() {
+                continue;
+            }
+            let ip = match i32::from((*entry.ifa_addr).sa_family) {
+                libc::AF_INET => std::net::IpAddr::from(
+                    entry
+                        .ifa_addr
+                        .cast::<libc::sockaddr_in>()
+                        .read_unaligned()
+                        .sin_addr
+                        .s_addr
+                        .to_ne_bytes(),
+                ),
+                libc::AF_INET6 => std::net::IpAddr::from(
+                    entry
+                        .ifa_addr
+                        .cast::<libc::sockaddr_in6>()
+                        .read_unaligned()
+                        .sin6_addr
+                        .s6_addr,
+                ),
+                _ => continue,
+            };
+            let name = std::ffi::CStr::from_ptr(entry.ifa_name);
+            out.push((name.to_string_lossy().into_owned(), ip));
+        }
+        libc::freeifaddrs(ifap);
+    }
+    out
+}
+
+#[cfg(target_os = "linux")]
+pub use crate::linux::connects::{kill_switch_stops, recent_connects, stop_probe};
+
+/// Connects since the last call; macOS has no eBPF, so only snapshots are used.
+#[cfg(target_os = "macos")]
+#[must_use]
+pub fn recent_connects() -> Vec<SocketSnapshot> {
+    Vec::new()
+}
+
+#[cfg(target_os = "macos")]
+pub fn stop_probe() {}
+
+/// Packets the kill switch stopped per program; pf cannot name the program.
+#[cfg(target_os = "macos")]
+#[must_use]
+pub fn kill_switch_stops(_blocking: bool) -> Vec<(String, u64)> {
+    Vec::new()
 }
 
 /// Errors produced by a socket-audit snapshot.
@@ -1103,6 +1206,7 @@ mod tests {
             remote: Some("8.8.8.8:443".parse().unwrap()),
             protocol: SocketProtocol::Tcp,
             interface: Some("en0".into()),
+            status: None,
         };
         let json = serde_json::to_string(&snap).unwrap();
         let back: SocketSnapshot = serde_json::from_str(&json).unwrap();
@@ -1118,6 +1222,7 @@ mod tests {
             remote: None,
             protocol: SocketProtocol::Tcp,
             interface: None,
+            status: None,
         };
         let json = serde_json::to_string(&snap).unwrap();
         // Listening sockets serialize remote as null
@@ -1135,6 +1240,17 @@ mod tests {
                 "returned path's filename should be `sh`: {path:?}"
             );
         }
+    }
+
+    #[test]
+    fn interface_addresses_include_loopback() {
+        let localhost = std::net::IpAddr::from([127, 0, 0, 1]);
+        let all = interface_addresses();
+        assert!(
+            all.iter()
+                .any(|(name, ip)| *ip == localhost && name.starts_with("lo")),
+            "{all:?}"
+        );
     }
 
     #[test]

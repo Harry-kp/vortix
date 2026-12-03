@@ -56,6 +56,20 @@ pub struct VpnRuntime {
     pub last_security_check: Option<Instant>,
     pub ip_unchanged_warned: bool,
 
+    /// Every connection with a remote, from the last app check, and those
+    /// that closed in the last minute.
+    pub apps: Vec<crate::platform::SocketSnapshot>,
+    /// Connections that closed, with when they were seen; kept for a minute.
+    pub(crate) apps_closed: Vec<(Instant, crate::platform::SocketSnapshot)>,
+    /// Packets the kill switch stopped per program, while it blocks (Linux).
+    pub apps_stopped: Vec<(String, u64)>,
+    /// Why the last app check could not read the connections.
+    pub apps_error: Option<String>,
+    pub apps_checking: bool,
+    pub last_apps_check: Option<Instant>,
+    /// `(app, interface)` of the leaks already in the Event Log.
+    pub(crate) leaks_logged: std::collections::HashSet<(String, String)>,
+
     /// True once the scanner has completed at least one
     /// `Message::SyncSystemState` tick. Until then we don't know
     /// whether the kernel has any active VPN interfaces, so the
@@ -135,6 +149,13 @@ impl VpnRuntime {
             last_dns_check: None,
             last_security_check: None,
             ip_unchanged_warned: false,
+            apps: Vec::new(),
+            apps_closed: Vec::new(),
+            apps_stopped: Vec::new(),
+            apps_error: None,
+            apps_checking: false,
+            last_apps_check: None,
+            leaks_logged: std::collections::HashSet::new(),
             scanner_first_tick_done: false,
 
             config,
@@ -273,10 +294,120 @@ impl App {
         self.runtime.public_ipv6 = None;
         self.runtime.last_egress_check = None;
         self.runtime.telemetry_epoch += 1;
+        self.runtime.last_apps_check = None;
+        self.runtime.apps_closed.clear();
         if let Some(nudge) = &self.runtime.telemetry_nudge {
             let _ = nudge.send(self.runtime.telemetry_epoch);
         }
     }
+    /// Every few seconds while a tunnel is up, read which tunnel each app's
+    /// connections use, off the UI thread.
+    pub(crate) fn check_apps(&mut self) {
+        if !self.has_active_connection() {
+            self.runtime.apps.clear();
+            self.runtime.apps_closed.clear();
+            self.runtime.apps_stopped.clear();
+            self.runtime.apps_error = None;
+            self.runtime.leaks_logged.clear();
+            // No system-wide hooks without a VPN, and no counts carried into the next one.
+            crate::platform::stop_probe();
+            return;
+        }
+        let due = self
+            .runtime
+            .last_apps_check
+            .is_none_or(|at| at.elapsed() >= constants::APPS_CHECK_EVERY);
+        if self.control.is_none() || self.runtime.apps_checking || !due {
+            return;
+        }
+        let host = crate::control::apps::Host::from_snapshot(&self.control_snapshot);
+        let epoch = self.runtime.telemetry_epoch;
+        // Connects from before a tunnel change were made under other routes.
+        let after_change = self.runtime.last_apps_check.is_none();
+        let tx = self.runtime.cmd_tx.clone();
+        let worker = std::thread::Builder::new()
+            .name("vortix-apps".into())
+            .spawn(move || {
+                let connects = crate::platform::recent_connects();
+                let judge = |sockets: &mut Vec<crate::platform::SocketSnapshot>| {
+                    crate::control::apps::classify(sockets, &host);
+                    // No owner: closed (TIME_WAIT) or the kernel's own, not an app.
+                    sockets.retain(|s| s.status.is_some() && s.pid != 0);
+                };
+                let stopped = crate::platform::kill_switch_stops(host.blocking);
+                let check = crate::platform::SocketAudit::snapshot()
+                    .map(|mut open| {
+                        let mut closed = if after_change {
+                            Vec::new()
+                        } else {
+                            crate::control::apps::closed(&open, connects)
+                        };
+                        judge(&mut open);
+                        judge(&mut closed);
+                        crate::control::apps::Check {
+                            open,
+                            closed,
+                            stopped,
+                        }
+                    })
+                    .map_err(|e| e.to_string());
+                let _ = tx.send(Message::Apps { epoch, check });
+            });
+        self.runtime.apps_checking = worker.is_ok();
+    }
+
+    /// An app check landed: keep it unless the tunnels changed while it ran,
+    /// and log each new leak once.
+    pub(crate) fn handle_apps(
+        &mut self,
+        epoch: u64,
+        check: Result<crate::control::apps::Check, String>,
+    ) {
+        self.runtime.apps_checking = false;
+        if epoch != self.runtime.telemetry_epoch {
+            return;
+        }
+        self.runtime.last_apps_check = Some(Instant::now());
+        let check = match check {
+            Ok(check) => check,
+            Err(error) => {
+                self.runtime.apps_error = Some(error);
+                return;
+            }
+        };
+        let now = Instant::now();
+        let kept = &mut self.runtime.apps_closed;
+        kept.retain(|(seen, _)| now.duration_since(*seen) < constants::APPS_KEEP_CLOSED);
+        kept.extend(check.closed.into_iter().map(|socket| (now, socket)));
+        let mut sockets = check.open;
+        sockets.extend(kept.iter().map(|(_, socket)| socket.clone()));
+        self.runtime.apps_stopped = check.stopped;
+        let mut leaks = std::collections::HashSet::new();
+        for s in &sockets {
+            if s.status != Some(crate::platform::SocketStatus::Leak) {
+                continue;
+            }
+            let key = (
+                s.command.clone(),
+                s.interface.clone().unwrap_or_else(|| "-".into()),
+            );
+            if !self.runtime.leaks_logged.contains(&key) && !leaks.contains(&key) {
+                self.log_as(
+                    crate::logger::LogLevel::Warning,
+                    "NET",
+                    &format!(
+                        "App leak detected — {} sends outside the VPN from {}",
+                        key.0, key.1
+                    ),
+                );
+            }
+            leaks.insert(key);
+        }
+        self.runtime.leaks_logged = leaks;
+        self.runtime.apps = sockets;
+        self.runtime.apps_error = None;
+    }
+
     /// Bytes moved since the last tick, from the OS's interface counters.
     pub(crate) fn poll_network_stats(&mut self) {
         let (total_in, total_out) = crate::platform::NetworkStats::get_total_bytes();

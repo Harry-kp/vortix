@@ -294,6 +294,7 @@ impl App {
                 self.log("APP: Logs cleared");
             }
             Message::Telemetry(update) => self.handle_telemetry(update),
+            Message::Apps { epoch, check } => self.handle_apps(epoch, check),
             Message::Tick => {
                 self.handle_tick();
                 self.show_pending_prompt();
@@ -853,6 +854,7 @@ impl App {
             self.toast = None;
         }
         self.process_telemetry();
+        self.check_apps();
         self.poll_network_stats();
         self.runtime.down_history.pop_front();
         self.runtime.up_history.pop_front();
