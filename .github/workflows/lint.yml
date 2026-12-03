@@ -58,3 +58,17 @@ jobs:
       - run: cargo doc --workspace --no-deps
         env:
           RUSTDOCFLAGS: -D warnings
+
+  # Vortix embeds the compiled eBPF probe; rebuild it from crates/vortix-probe
+  # and fail if the committed object no longer matches its source.
+  probe:
+    name: eBPF probe
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install bpf-linker 0.11.1
+        run: |
+          curl -sSfL https://github.com/aya-rs/bpf-linker/releases/download/v0.11.1/bpf-linker-x86_64-unknown-linux-musl.tar.zst \
+            | tar --zstd -x -C "$HOME/.cargo/bin"
+      - run: scripts/build-probe.sh
+      - run: git diff --exit-code -- crates/vortix/src/linux/connects.bpf.o

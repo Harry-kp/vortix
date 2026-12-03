@@ -310,12 +310,18 @@ impl App {
         }
         let host = crate::control::apps::Host::from_snapshot(&self.control_snapshot);
         let epoch = self.runtime.telemetry_epoch;
+        // Connects from before a tunnel change were made under other routes.
+        let after_change = self.runtime.last_apps_check.is_none();
         let tx = self.runtime.cmd_tx.clone();
         let worker = std::thread::Builder::new()
             .name("vortix-apps".into())
             .spawn(move || {
+                let connects = crate::platform::recent_connects();
                 let sockets = crate::platform::SocketAudit::snapshot()
                     .map(|mut sockets| {
+                        if !after_change {
+                            crate::control::apps::add_closed(&mut sockets, connects);
+                        }
                         crate::control::apps::classify(&mut sockets, &host);
                         // No owner: closed (TIME_WAIT) or the kernel's own, not an app.
                         sockets.retain(|s| s.status.is_some() && s.pid != 0);

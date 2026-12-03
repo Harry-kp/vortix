@@ -1,0 +1,15 @@
+# The eBPF probe Vortix loads on Linux. Not a workspace member: it builds for the
+# BPF target with nightly Rust (scripts/build-probe.sh), and Vortix embeds the result.
+[package]
+name = "vortix-probe"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+aya-ebpf = "0.3"
+
+[profile.release]
+panic = "abort"
+
+[workspace]
