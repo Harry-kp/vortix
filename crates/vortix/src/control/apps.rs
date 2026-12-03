@@ -13,14 +13,14 @@ use crate::control::killswitch::{KillSwitchMode, KillSwitchState};
 use crate::platform::{SocketProtocol, SocketSnapshot, SocketStatus};
 
 /// A tunnel as the classification needs it.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct Tunnel {
     pub interface: String,
     pub pid: Option<u32>,
 }
 
 /// The host state the sockets are judged against.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct Host {
     pub tunnels: Vec<Tunnel>,
     /// Every tunnel could be seen; without root on Linux they cannot.
@@ -225,7 +225,7 @@ mod tests {
             ("en0".into(), Some(Leak))
         );
         // A full IPv4 tunnel leaves IPv6 on Wi-Fi: that is a leak too.
-        let mut v6 = full.clone();
+        let mut v6 = host(true, false);
         v6.addresses
             .push(("en0".into(), "2401:db8::5".parse().unwrap()));
         assert_eq!(

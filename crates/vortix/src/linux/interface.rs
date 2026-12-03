@@ -71,56 +71,12 @@ fn matching_pids(needles: &[&str], limit: Option<usize>) -> Vec<u32> {
     matches
 }
 
-/// Read the IPv4 address assigned to `interface` from `libc::getifaddrs`.
-///
-/// Returns the first `AF_INET` address encountered for the named interface,
-/// matching the prior parser's behavior (it picked the first `inet ` line
-/// out of `ip addr show` output). Returns `None` when the interface has
-/// no IPv4 address, doesn't exist, or `getifaddrs` itself fails.
-///
+/// The first IPv4 address assigned to `interface`.
 fn get_interface_ipv4(interface: &str) -> Option<String> {
-    // SAFETY: libc::getifaddrs writes a *mut *mut ifaddrs into `ifap`.
-    // We pass a stack-rooted null pointer; on success the kernel
-    // allocates a linked list we MUST release via freeifaddrs.
-    // Returns 0 on success, -1 on error (no allocation done on error).
-    #[allow(unsafe_code)]
-    unsafe {
-        let mut ifap: *mut libc::ifaddrs = std::ptr::null_mut();
-        if libc::getifaddrs(&raw mut ifap) != 0 {
-            return None;
-        }
-
-        let mut result: Option<String> = None;
-        let mut current = ifap;
-        while !current.is_null() {
-            let entry = &*current;
-            if !entry.ifa_name.is_null() {
-                let name_cstr = std::ffi::CStr::from_ptr(entry.ifa_name);
-                if name_cstr.to_bytes() == interface.as_bytes() && !entry.ifa_addr.is_null() {
-                    let addr = &*entry.ifa_addr;
-                    if i32::from(addr.sa_family) == libc::AF_INET {
-                        // Cast to sockaddr_in; extract the 4-byte network-
-                        // order address; format as dotted-decimal.
-                        // sockaddr_in alignment (4) is stricter than sockaddr (2 on
-                        // Linux), but getifaddrs guarantees alignment when sa_family
-                        // is AF_INET. The cast is safe in this branch.
-                        #[allow(clippy::cast_ptr_alignment)]
-                        let sin = entry.ifa_addr.cast::<libc::sockaddr_in>();
-                        let bytes = (*sin).sin_addr.s_addr.to_ne_bytes();
-                        result = Some(format!(
-                            "{}.{}.{}.{}",
-                            bytes[0], bytes[1], bytes[2], bytes[3]
-                        ));
-                        break;
-                    }
-                }
-            }
-            current = entry.ifa_next;
-        }
-
-        libc::freeifaddrs(ifap);
-        result
-    }
+    crate::platform::interface_addresses()
+        .into_iter()
+        .find(|(name, ip)| name == interface && ip.is_ipv4())
+        .map(|(_, ip)| ip.to_string())
 }
 
 fn is_kernel_wireguard(uevent: &str) -> bool {
@@ -270,6 +226,7 @@ mod tests {
     fn get_interface_ipv4_returns_none_for_nonexistent_interface() {
         let result = get_interface_ipv4("vortix-nonexistent-test-iface-xyz");
         assert!(result.is_none());
+        assert_eq!(get_interface_ipv4("lo").as_deref(), Some("127.0.0.1"));
     }
 
     #[test]
