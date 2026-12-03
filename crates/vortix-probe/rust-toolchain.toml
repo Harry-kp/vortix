@@ -1,0 +1,4 @@
+# Pinned so the committed probe rebuilds to the same bytes (CI checks it).
+[toolchain]
+channel = "nightly-2026-12-02"
+components = ["rust-src"]

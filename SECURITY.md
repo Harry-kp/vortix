@@ -57,6 +57,11 @@ Reporters are credited in the release notes unless they prefer not to be.
   of the log. A click on an `https://` link shown in the dashboard opens it the same way, as
   you and without a shell; with no desktop (over SSH, or Linux with no display) it is copied
   instead.
+- **eBPF on Linux.** While a tunnel is up, the dashboard loads a small eBPF program into the
+  kernel that reports each TCP connection as it starts (which program, and the addresses), for the
+  Apps view. It only reads, never changes or blocks traffic, keeps nothing on disk, and the kernel
+  unloads it when Vortix exits. Its source is `crates/vortix-probe`; CI rebuilds it and checks
+  that the copy Vortix embeds matches.
 - **Network calls.** Vortix has no server and sends no analytics. It looks up your public
   address and its location with third-party services (by default ipinfo.io, ipwho.is,
   api.ipify.org, icanhazip.com, ifconfig.me and ident.me; see

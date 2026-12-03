@@ -2,7 +2,7 @@
 
 Vortix is a terminal VPN manager (TUI + CLI) for WireGuard and OpenVPN on macOS
 and Linux (see North Star). One Rust crate, `crates/vortix`, plus `crates/xtask` for boundary
-lints. It runs as root (`sudo vortix`); there is no helper or daemon.
+lints and `crates/vortix-probe`, the Linux eBPF probe (built apart with nightly, embedded). It runs as root (`sudo vortix`); there is no helper or daemon.
 
 To fix a reported bug end to end (reproduce → fix → CI → PR → review → merge),
 run `/fix-bug <issue number, URL or description>`. Before a release, run
@@ -92,7 +92,7 @@ release itself.
 | DNS | `control/dns.rs` (policy and its persisted receipt), `macos/dns.rs`, `linux/dns.rs` |
 | Reading and writing kernel routes | `macos/route_table.rs`, `linux/route_table.rs` (`route_interfaces_for` answers many checks from one read) |
 | Detecting running tunnels | `control/scanner.rs` |
-| Which tunnel each app's connections use, leaks (`vortix audit`) | `control/apps.rs`; sockets from `linux/socket_audit.rs`, `macos/libproc.rs` |
+| Which tunnel each app's connections use, leaks (`vortix audit`, TUI Apps) | `control/apps.rs`; sockets from `linux/socket_audit.rs`, `macos/libproc.rs`; on Linux also connects as they start from the eBPF probe (`linux/connects.rs`, source `crates/vortix-probe`, rebuilt with `scripts/build-probe.sh`) |
 | Starting protocol processes | `control/tunnels.rs` → `wireguard/tunnel.rs`, `openvpn/tunnel.rs`, `mesh/mod.rs` (mesh networks: daemon, login, peers; one driver file per vendor, `mesh/netbird.rs`); supervision in `process/custodian.rs` |
 | Config parsing | `wireguard/parser.rs`, `openvpn/parser.rs` (the only readers of profile files); a profile becomes a tunnel spec (routes, DNS, servers) in `control/specs.rs` |
 | Profiles on disk, import, rename, delete | `config/profiles.rs`, `config/profile_store.rs`, `config/import.rs` |

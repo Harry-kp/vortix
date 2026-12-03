@@ -16,6 +16,7 @@ It must end with `All checks passed.` What each CI job needs locally:
 | Boundary (`boundary.yml`) | `cargo xtask` `check-subprocess`, `check-platform-leak`, `check-protocol-leak`, `check-no-shell-regressions`, `check-docs`; `cargo test -p vortix --test suite docs_match_code` |
 | Integration / macos-release (`integration-tests.yml`) | the release build and `tests/integration/release_smoke.sh` (size budget 7,000,000 B) |
 | Integration / ubuntu-22.04, fedora-41 (`integration-tests.yml`) | Docker only; see [tests/integration](../tests/integration/README.md) |
+| eBPF probe (`lint.yml`) | `scripts/build-probe.sh`, then no diff in `crates/vortix/src/linux/connects.bpf.o`; needs bpf-linker 0.11.1, skipped without it |
 | Security Audit (`security.yml`) | `cargo deny check`, not in `ci-local.sh` |
 | Nix flake check (`nix.yml`) | `nix flake check`, not in `ci-local.sh` |
 | Linux packages (`linux-packages.yml`, weekly and on PRs touching the packaging) | none: it packages the latest release with `nfpm` and installs it in Docker |

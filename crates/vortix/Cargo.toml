@@ -102,6 +102,10 @@ ureq = { version = "3", default-features = false, features = ["rustls", "json"] 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# Loads the eBPF probe (crates/vortix-probe) that reports TCP connects as they start.
+[target.'cfg(target_os = "linux")'.dependencies]
+aya = { version = "0.13.1", default-features = false }
+
 # macOS SystemConfiguration framework bindings for DNS
 # resolution (replaces `scutil --dns` and `networksetup -getdnsservers`
 # shell-outs). The crate covers the State:/Network/Global/DNS dynamic

@@ -122,8 +122,9 @@ while a tunnel is up.
   [`vortix audit`](#diagnostics): `LEAK`, `blocked`, `vpn`, `vpn itself`, `incoming`, `direct`)
   and how many connections it has, leaks first; connections within this machine, and closed ones
   no app owns any more, are left out. Each app that starts leaking is logged once in the Event Log. Checked every 3 seconds while a tunnel is
-  up, so a connection shorter than that can be missed; container and VM traffic is not listed.
-  Scrolls with `j`/`k`.
+  up. On Linux, TCP connections are also caught as they start (an eBPF probe), so short ones are
+  listed too; elsewhere, and for UDP, a connection shorter than 3 seconds can be missed. Container
+  and VM traffic is not listed. Scrolls with `j`/`k`.
 
 ### Logs
 

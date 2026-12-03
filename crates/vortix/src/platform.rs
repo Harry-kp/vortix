@@ -937,6 +937,16 @@ pub fn interface_addresses() -> Vec<(String, std::net::IpAddr)> {
     out
 }
 
+#[cfg(target_os = "linux")]
+pub use crate::linux::connects::recent_connects;
+
+/// TCP connects since the last call; macOS has no eBPF, so only snapshots are used.
+#[cfg(target_os = "macos")]
+#[must_use]
+pub fn recent_connects() -> Vec<SocketSnapshot> {
+    Vec::new()
+}
+
 /// Errors produced by a socket-audit snapshot.
 #[derive(Debug, Error)]
 #[non_exhaustive]

@@ -126,6 +126,21 @@ pub fn classify(sockets: &mut [SocketSnapshot], host: &Host) {
     }
 }
 
+/// Add the `connects` that are no longer open: connections too short for a
+/// snapshot. A connect still open is already in `sockets`.
+pub fn add_closed(sockets: &mut Vec<SocketSnapshot>, connects: Vec<SocketSnapshot>) {
+    for connect in connects {
+        let open = sockets.iter().any(|s| {
+            s.pid == connect.pid
+                && s.remote == connect.remote
+                && s.local.ip().to_canonical() == connect.local.ip().to_canonical()
+        });
+        if !open {
+            sockets.push(connect);
+        }
+    }
+}
+
 fn classify_one(
     socket: &mut SocketSnapshot,
     remote: IpAddr,
@@ -317,6 +332,29 @@ mod tests {
             judged(&unseen, 1, WIFI, "1.1.1.1", "utun4", false),
             ("en0".into(), None)
         );
+    }
+
+    #[test]
+    fn a_connect_is_added_only_once_it_has_closed() {
+        let socket = |local: &str, remote: &str| SocketSnapshot {
+            pid: 1,
+            command: "curl".into(),
+            local: local.parse().unwrap(),
+            remote: Some(remote.parse().unwrap()),
+            protocol: SocketProtocol::Tcp,
+            interface: None,
+            status: None,
+        };
+        let mut sockets = vec![socket("192.168.1.5:40000", "1.1.1.1:443")];
+        add_closed(
+            &mut sockets,
+            vec![
+                socket("192.168.1.5:0", "1.1.1.1:443"),
+                socket("192.168.1.5:0", "8.8.8.8:443"),
+            ],
+        );
+        assert_eq!(sockets.len(), 2);
+        assert_eq!(sockets[1].remote, Some("8.8.8.8:443".parse().unwrap()));
     }
 
     #[test]
