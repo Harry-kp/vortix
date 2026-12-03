@@ -81,8 +81,9 @@ The North Star in `CLAUDE.md` is the goal; this is the path.
 |---|---|---|
 | — | The seam (no visible change) | One transport enum behind today's WireGuard/OpenVPN dispatch; a source on every profile |
 | 0.6 | NetBird | Add a network (setup key or login link); connect and disconnect run by Vortix; peers (direct or relayed, latency) and the networks it routes to; a kill switch that keeps it working beside other tunnels; moving from the NetBird app with the same device |
-| 0.7 | Mullvad | Add an account by its number; a server picker by country and city with latency, favourites and recents; connect fastest (imported files too); key housekeeping |
-| 0.8 | Always works | Reconnect after sleep, network changes and server address changes, for every adapter; "why can't I reach X?" (which tunnel carries an address, direct or relayed, which DNS answered) |
+| 0.7 | See which apps skip your VPN | Every app's connections and the tunnel each one uses, in the dashboard and `vortix audit`; leaks flagged and logged, and how often the kill switch stopped each app; on Linux, caught as they start (eBPF) |
+| 0.8 | Mullvad | Add an account by its number; a server picker by country and city with latency, favourites and recents; connect fastest (imported files too); key housekeeping |
+| 0.9 | Always works | Reconnect after sleep, network changes and server address changes, for every adapter; "why can't I reach X?" (which tunnel carries an address, direct or relayed, which DNS answered) |
 | next | Another adapter | Proton, IVPN, corporate VPNs through `openconnect`, as users ask |
 
 From 0.6 the first-run screen offers Add NetBird, Add Mullvad and Import a file, and the README
