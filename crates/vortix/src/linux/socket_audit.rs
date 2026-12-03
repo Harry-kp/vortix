@@ -100,7 +100,7 @@ fn parse_one_line(
         },
         protocol: proto,
         interface: None,
-        leak: false,
+        status: None,
     })
 }
 

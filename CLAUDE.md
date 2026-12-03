@@ -92,6 +92,7 @@ release itself.
 | DNS | `control/dns.rs` (policy and its persisted receipt), `macos/dns.rs`, `linux/dns.rs` |
 | Reading and writing kernel routes | `macos/route_table.rs`, `linux/route_table.rs` (`route_interfaces_for` answers many checks from one read) |
 | Detecting running tunnels | `control/scanner.rs` |
+| Which tunnel each app's connections use, leaks (`vortix audit`) | `control/apps.rs`; sockets from `linux/socket_audit.rs`, `macos/libproc.rs` |
 | Starting protocol processes | `control/tunnels.rs` → `wireguard/tunnel.rs`, `openvpn/tunnel.rs`, `mesh/mod.rs` (mesh networks: daemon, login, peers; one driver file per vendor, `mesh/netbird.rs`); supervision in `process/custodian.rs` |
 | Config parsing | `wireguard/parser.rs`, `openvpn/parser.rs` (the only readers of profile files); a profile becomes a tunnel spec (routes, DNS, servers) in `control/specs.rs` |
 | Profiles on disk, import, rename, delete | `config/profiles.rs`, `config/profile_store.rs`, `config/import.rs` |

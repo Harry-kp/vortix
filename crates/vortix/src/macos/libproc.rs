@@ -522,7 +522,7 @@ impl LsofSocketAudit {
                 remote,
                 protocol: protocol_of(kind),
                 interface: None,
-                leak: false,
+                status: None,
             });
         }
         Ok(out)

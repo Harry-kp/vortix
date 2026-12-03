@@ -851,11 +851,43 @@ pub struct SocketSnapshot {
     pub protocol: SocketProtocol,
     /// Interface that carries the socket (e.g. `en0`, `utun4`): the one that
     /// owns its local address, else the route to the remote. Filled by
-    /// `vortix audit`; `None` for sockets with no remote.
+    /// `control::apps::classify`; `None` for sockets with no remote.
     pub interface: Option<String>,
-    /// The route to the remote goes into a Vortix tunnel, but the socket
-    /// sends from another interface: its traffic skips the tunnel.
-    pub leak: bool,
+    /// Whether its traffic uses a Vortix tunnel; `None` for sockets with no
+    /// remote, or when the tunnels could not be seen (without root).
+    pub status: Option<SocketStatus>,
+}
+
+/// Whether a connection's traffic uses a Vortix tunnel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SocketStatus {
+    /// Sends from a tunnel's address.
+    InTunnel,
+    /// Meant for a tunnel, but sends from another interface.
+    Leak,
+    /// Meant for a tunnel or the internet, and the kill switch drops it.
+    Blocked,
+    /// Accepted from outside, e.g. an SSH session into this machine.
+    Incoming,
+    /// Belongs to a tunnel's own process (its server or control connection).
+    VpnProcess,
+    /// Not meant for a tunnel: the local network, or outside a split tunnel.
+    Direct,
+}
+
+impl SocketStatus {
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::InTunnel => "vpn",
+            Self::Leak => "LEAK",
+            Self::Blocked => "blocked",
+            Self::Incoming => "incoming",
+            Self::VpnProcess => "vpn itself",
+            Self::Direct => "direct",
+        }
+    }
 }
 
 /// Every address assigned to an interface, as `(interface, address)`.
@@ -1154,7 +1186,7 @@ mod tests {
             remote: Some("8.8.8.8:443".parse().unwrap()),
             protocol: SocketProtocol::Tcp,
             interface: Some("en0".into()),
-            leak: false,
+            status: None,
         };
         let json = serde_json::to_string(&snap).unwrap();
         let back: SocketSnapshot = serde_json::from_str(&json).unwrap();
@@ -1170,7 +1202,7 @@ mod tests {
             remote: None,
             protocol: SocketProtocol::Tcp,
             interface: None,
-            leak: false,
+            status: None,
         };
         let json = serde_json::to_string(&snap).unwrap();
         // Listening sockets serialize remote as null

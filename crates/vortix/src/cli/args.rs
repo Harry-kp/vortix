@@ -374,10 +374,11 @@ pub enum Commands {
     ///
     /// Per-process snapshot of open TCP/UDP sockets visible to the
     /// calling user. Useful for answering "is this traffic actually
-    /// going through the VPN tunnel?" A socket is on the interface that
-    /// owns its local address; LEAK marks one whose destination is routed
-    /// into a tunnel but that sends from another interface. --vpn-only
-    /// filters to sockets on an active VPN interface.
+    /// going through the VPN tunnel?" Each connection shows the interface
+    /// it sends from and a STATUS: vpn, LEAK (meant for a tunnel but sends
+    /// from another interface), blocked (by the kill switch), incoming,
+    /// vpn itself, or direct. Needs root to see the tunnels. --vpn-only
+    /// filters to connections that use a tunnel.
     ///
     /// EXAMPLES:
     ///     vortix audit                          Tabular snapshot
@@ -389,7 +390,7 @@ pub enum Commands {
         /// Filter results to a single PID.
         #[arg(long)]
         pid: Option<u32>,
-        /// Only show sockets routing via the active VPN interface
+        /// Only show connections that use a Vortix tunnel
         /// (requires an active connection; empty result otherwise).
         #[arg(long)]
         vpn_only: bool,

@@ -316,11 +316,22 @@ vortix completions zsh             # bash, zsh, fish, elvish, powershell
 vortix update                      # runs `cargo install vortix --force`
 ```
 
-`vortix audit` names the interface that owns each socket's local address, since an open connection
-keeps sending from it: on macOS a connection opened before the VPN came up stays on Wi-Fi.
-`LEAK` (JSON `"leak": true`) marks a socket whose destination is routed into a Vortix tunnel but
-that sends from another interface, so its traffic skips the tunnel: an app bound to that interface,
-or a connection opened before the VPN came up (reconnecting it moves it into the tunnel).
+`vortix audit` lists every open connection with the interface it sends from (the one that owns
+its local address: on macOS a connection opened before the VPN came up stays on Wi-Fi) and a
+STATUS (JSON `status`):
+
+| STATUS | JSON | Meaning |
+|---|---|---|
+| `vpn` | `in_tunnel` | Uses a Vortix tunnel. |
+| `LEAK` | `leak` | Meant for a tunnel (its route goes into one, or a full tunnel is up and it goes to the internet) but sends from another interface: an app bound to Wi-Fi, a connection opened before the VPN came up (reconnecting it fixes that), or IPv6 beside an IPv4-only tunnel. |
+| `blocked` | `blocked` | Would leak, and the kill switch drops it. |
+| `incoming` | `incoming` | Accepted from outside, such as an SSH session into this machine. |
+| `vpn itself` | `vpn_process` | A tunnel's own process reaching its server. |
+| `direct` | `direct` | Not meant for a tunnel: this machine, the local network, or outside a split tunnel. |
+
+Without root the tunnels cannot be seen, so STATUS is empty and JSON `tunnels_visible` is
+`false`. `--vpn-only` keeps the `vpn` rows. Container and VM traffic has its own network
+namespace and is not listed; a connection that opens and closes between two runs is not seen.
 
 `vortix completions <shell>` prints the script to stdout. Save it where your shell looks for
 completions, then start a new shell:
