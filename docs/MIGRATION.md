@@ -4,9 +4,9 @@ After an upgrade, Vortix 0.5.0 and later show the steps your computer needs: the
 until you press `y`, and every command (except under `-q`) until one runs with `sudo`. This
 page is the full version.
 
-## Upgrading from 0.6.0 to 0.6.1
+## Upgrading from 0.6.0 to 0.7.0
 
-0.6.1 refuses some profile lines that 0.6.0 passed to OpenVPN or skipped. A profile with one
+0.7.0 refuses some profile lines that 0.6.0 passed to OpenVPN or skipped. A profile with one
 does not connect, and its message names the line:
 
 - OpenVPN lines that make OpenVPN, running as root, write a file or open a control interface:
