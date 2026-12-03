@@ -232,11 +232,13 @@ fn udp(ctx: &SockAddrContext, family: u16, sendmsg: bool) -> Result<(), i64> {
         }
     }
     let pid = (bpf_get_current_pid_tgid() >> 32) as u32;
+    let comm = program_name(pid)?;
     // SAFETY: as above.
     let key = unsafe { (*ctx.sock_addr).__bindgen_anon_1.sk } as u64;
-    // SAFETY: only checks the key is there.
-    if unsafe { SOCKS.get(&key) }.is_none() {
-        SOCKS.insert(&key, &Owner { pid, comm: program_name(pid)? }, 0)?;
+    // A closed socket's memory is reused, so an entry from another process is stale.
+    // SAFETY: the owner is plain data copied out of the map.
+    if unsafe { SOCKS.get(&key) }.is_none_or(|owner| owner.pid != pid) {
+        SOCKS.insert(&key, &Owner { pid, comm }, 0)?;
     }
     let port = u16::from_be(addr.user_port as u16);
     let dest = Dest { pid, family, port, addr: daddr };
@@ -252,7 +254,7 @@ fn udp(ctx: &SockAddrContext, family: u16, sendmsg: bool) -> Result<(), i64> {
         dport: port,
         saddr,
         daddr,
-        comm: program_name(pid)?,
+        comm,
         ifindex: sock.bound_dev_if,
         protocol: IPPROTO_UDP,
     };

@@ -118,8 +118,9 @@ while a tunnel is up.
   with what it does, the cipher, and the apps. The failing checks come first; when they do not all fit, the last line says
   `… z shows all`. A leaking app is named here, with what to do: restart it, or set the kill
   switch to `VPN-only` to block it. On Linux, while the kill switch blocks, it also says how many
-  packets it stopped and from which apps (`It stopped 40 packets from 2 apps: dropbox 37, curl 3.`);
-  connections opened before the dashboard started are not counted.
+  packets the firewall dropped and from which apps (`It stopped 40 packets from 2 apps: dropbox 37, curl 3.`);
+  another firewall's drops in that time count too, and connections opened before the tunnel came
+  up do not.
 - **Apps** (Throughput): one line per app and interface with its status (the same as
   [`vortix audit`](#diagnostics): `LEAK`, `blocked`, `vpn`, `vpn itself`, `incoming`, `direct`)
   and how many connections it has, leaks first (on Linux a `blocked` line also says how many packets
@@ -128,8 +129,8 @@ while a tunnel is up.
   up. On Linux, connections are also caught as they start (an eBPF probe): TCP when it connects,
   UDP (DNS, QUIC, calls) when it first sends to an address, so short ones are listed too, and a DNS
   lookup around the VPN shows under the app that made it. On macOS a connection shorter than 3
-  seconds can be missed. Container
-  and VM traffic is not listed. Scrolls with `j`/`k`.
+  seconds can be missed. Containers and VMs have their own network: their open connections are
+  not listed, and on Linux their short ones are judged by this machine's routes. Scrolls with `j`/`k`.
 
 ### Logs
 

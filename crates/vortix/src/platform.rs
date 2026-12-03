@@ -938,7 +938,7 @@ pub fn interface_addresses() -> Vec<(String, std::net::IpAddr)> {
 }
 
 #[cfg(target_os = "linux")]
-pub use crate::linux::connects::{kill_switch_stops, recent_connects};
+pub use crate::linux::connects::{kill_switch_stops, recent_connects, stop_probe};
 
 /// Connects since the last call; macOS has no eBPF, so only snapshots are used.
 #[cfg(target_os = "macos")]
@@ -946,6 +946,9 @@ pub use crate::linux::connects::{kill_switch_stops, recent_connects};
 pub fn recent_connects() -> Vec<SocketSnapshot> {
     Vec::new()
 }
+
+#[cfg(target_os = "macos")]
+pub fn stop_probe() {}
 
 /// Packets the kill switch stopped per program; pf cannot name the program.
 #[cfg(target_os = "macos")]

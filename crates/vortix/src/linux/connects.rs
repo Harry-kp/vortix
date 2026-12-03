@@ -57,9 +57,9 @@ pub fn recent_connects() -> Vec<SocketSnapshot> {
     connects.into_iter().map(|(connect, _)| connect).collect()
 }
 
-/// Packets the firewall stopped per program while `blocking`, most first.
-/// When the kill switch is not blocking the counts are cleared, so another
-/// firewall's drops are never shown as the kill switch's.
+/// Packets the firewall dropped per program while the kill switch is
+/// `blocking`, most first; cleared whenever it is not. Another firewall's drops
+/// in that time count too: the kernel labels them all the same.
 pub fn kill_switch_stops(blocking: bool) -> Vec<(String, u64)> {
     let mut watch = WATCH.lock().unwrap_or_else(PoisonError::into_inner);
     let Some(Ok(Watch {
@@ -92,6 +92,11 @@ pub fn kill_switch_stops(blocking: bool) -> Vec<(String, u64)> {
 fn command(pid: u32, recorded: &str) -> String {
     std::fs::read_to_string(format!("/proc/{pid}/comm"))
         .map_or_else(|_| recorded.to_string(), |name| name.trim_end().to_string())
+}
+
+/// Unloads the probe, and so its counts; the next `recent_connects` loads it again.
+pub fn stop_probe() {
+    *WATCH.lock().unwrap_or_else(PoisonError::into_inner) = None;
 }
 
 fn start() -> Result<Watch, String> {

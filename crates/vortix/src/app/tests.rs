@@ -2814,6 +2814,7 @@ fn f_flips_the_chart_to_its_apps() {
     app.focused_panel = FocusedPanel::Chart;
     app.handle_message(Message::ToggleFlip);
     assert!(app.has_active_animation());
+    assert!(app.flip_states.contains_key(&FocusedPanel::Chart));
 }
 
 fn with_action(app: &mut App, name: &str, text: Option<&str>) {

@@ -185,7 +185,7 @@ fn render_apps(frame: &mut Frame, app: &App, area: Rect, border_style: Style) {
     let mut lines = app_lines(&app.runtime.apps, &app.runtime.apps_stopped, width);
     lines.push(Line::from(""));
     lines.extend(helpers::wrapped_lines(
-        "Checked every 3 s. Containers and VMs have their own network and are not listed.",
+        "Checked every 3 s. Containers and VMs have their own network and are not fully listed.",
         width,
         0,
         dim,

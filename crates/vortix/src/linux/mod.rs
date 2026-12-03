@@ -4,7 +4,7 @@
 //! - interfaces via direct kernel/sysfs observation.
 //! - byte counters via /proc/net/dev.
 //! - routes via `ip route show default`.
-//! - TCP connects as they start via an eBPF probe.
+//! - TCP connects, UDP sends and firewall drops via an eBPF probe.
 
 #![allow(clippy::missing_errors_doc)]
 

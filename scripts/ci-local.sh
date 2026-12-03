@@ -32,7 +32,8 @@ fi
 
 if command -v bpf-linker >/dev/null; then
   step "eBPF probe"
-  scripts/build-probe.sh && git diff --exit-code -- crates/vortix/src/linux/connects.bpf.o
+  scripts/build-probe.sh
+  git diff --exit-code -- crates/vortix/src/linux/connects.bpf.o
 else
   step "eBPF probe skipped: needs bpf-linker 0.11.1 (see scripts/build-probe.sh)"
 fi

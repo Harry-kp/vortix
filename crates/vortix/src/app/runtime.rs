@@ -309,6 +309,8 @@ impl App {
             self.runtime.apps_stopped.clear();
             self.runtime.apps_error = None;
             self.runtime.leaks_logged.clear();
+            // No system-wide hooks without a VPN, and no counts carried into the next one.
+            crate::platform::stop_probe();
             return;
         }
         let due = self
