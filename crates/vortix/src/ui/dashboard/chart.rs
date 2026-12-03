@@ -182,7 +182,7 @@ fn render_apps(frame: &mut Frame, app: &App, area: Rect, border_style: Style) {
         );
         return;
     }
-    let mut lines = app_lines(&app.runtime.apps, width);
+    let mut lines = app_lines(&app.runtime.apps, &app.runtime.apps_stopped, width);
     lines.push(Line::from(""));
     lines.extend(helpers::wrapped_lines(
         "Checked every 3 s. Containers and VMs have their own network and are not listed.",
@@ -194,9 +194,14 @@ fn render_apps(frame: &mut Frame, app: &App, area: Rect, border_style: Style) {
     app.routes_max_scroll.set(max);
 }
 
-/// One line per app, interface and status, with its connection count;
-/// leaks first. Connections to this machine itself are left out.
-fn app_lines(sockets: &[crate::platform::SocketSnapshot], width: usize) -> Vec<Line<'static>> {
+/// One line per app, interface and status, with its connection count and,
+/// when blocked, how many packets the kill switch stopped; leaks first.
+/// Connections to this machine itself are left out.
+fn app_lines(
+    sockets: &[crate::platform::SocketSnapshot],
+    stopped: &[(String, u64)],
+    width: usize,
+) -> Vec<Line<'static>> {
     use crate::platform::SocketStatus;
     use crate::ui::sigils::SigilId;
     let mut rows: std::collections::BTreeMap<(SocketStatus, String, String), usize> =
@@ -239,9 +244,14 @@ fn app_lines(sockets: &[crate::platform::SocketSnapshot], width: usize) -> Vec<L
             } else {
                 String::new()
             };
+            let stops = stopped
+                .iter()
+                .find(|(program, _)| status == SocketStatus::Blocked && *program == name)
+                .map(|(_, packets)| format!("  {packets} stopped"))
+                .unwrap_or_default();
             super::connection_details::mark_line(
                 mark,
-                format!("{name:<16} {interface:<8} {}{count}", status.label()),
+                format!("{name:<16} {interface:<8} {}{count}{stops}", status.label()),
                 width,
             )
         })
@@ -282,17 +292,20 @@ mod tests {
                 connection("chrome", "utun4", "8.8.8.8:443", SocketStatus::InTunnel),
                 connection("sccache", "lo", "127.0.0.1:4226", SocketStatus::Direct),
                 connection("dropbox", "en0", "1.1.1.1:443", SocketStatus::Leak),
+                connection("curl", "en0", "1.1.1.1:443", SocketStatus::Blocked),
             ],
+            &[("curl".to_string(), 37)],
             60,
         )
         .iter()
         .map(ToString::to_string)
         .collect();
-        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(lines.len(), 3, "{lines:?}");
         assert!(
             lines[0].contains("dropbox") && lines[0].contains("en0") && lines[0].contains("LEAK")
         );
-        assert!(lines[1].contains("chrome") && lines[1].contains("vpn") && lines[1].contains("×2"));
+        assert!(lines[1].contains("curl") && lines[1].contains("blocked  37 stopped"));
+        assert!(lines[2].contains("chrome") && lines[2].contains("vpn") && lines[2].contains("×2"));
     }
 
     #[test]

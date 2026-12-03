@@ -294,7 +294,7 @@ impl App {
                 self.log("APP: Logs cleared");
             }
             Message::Telemetry(update) => self.handle_telemetry(update),
-            Message::Apps { epoch, sockets } => self.handle_apps(epoch, sockets),
+            Message::Apps { epoch, check } => self.handle_apps(epoch, check),
             Message::Tick => {
                 self.handle_tick();
                 self.show_pending_prompt();
