@@ -126,19 +126,22 @@ pub fn classify(sockets: &mut [SocketSnapshot], host: &Host) {
     }
 }
 
-/// Add the `connects` that are no longer open: connections too short for a
-/// snapshot. A connect still open is already in `sockets`.
-pub fn add_closed(sockets: &mut Vec<SocketSnapshot>, connects: Vec<SocketSnapshot>) {
-    for connect in connects {
-        let open = sockets.iter().any(|s| {
-            s.pid == connect.pid
-                && s.remote == connect.remote
-                && s.local.ip().to_canonical() == connect.local.ip().to_canonical()
-        });
-        if !open {
-            sockets.push(connect);
-        }
-    }
+/// The `connects` no longer open: connections too short for a snapshot. A
+/// connect still open is already in `open`; one reported before its local
+/// address was chosen matches on the remote alone.
+#[must_use]
+pub fn closed(open: &[SocketSnapshot], connects: Vec<SocketSnapshot>) -> Vec<SocketSnapshot> {
+    connects
+        .into_iter()
+        .filter(|connect| {
+            !open.iter().any(|s| {
+                s.pid == connect.pid
+                    && s.remote == connect.remote
+                    && (connect.local.ip().is_unspecified()
+                        || s.local.ip().to_canonical() == connect.local.ip().to_canonical())
+            })
+        })
+        .collect()
 }
 
 fn classify_one(
@@ -150,10 +153,12 @@ fn classify_one(
     addresses: &[(String, IpAddr)],
 ) {
     let local = socket.local.ip().to_canonical();
+    // The address it sends from, else the device it is bound to, else the route.
     socket.interface = addresses
         .iter()
         .find(|(_, ip)| *ip == local)
         .map(|(name, _)| name.clone())
+        .or_else(|| socket.interface.take())
         .or_else(|| route.map(str::to_string));
     if !host.tunnels_visible {
         return;
@@ -335,7 +340,7 @@ mod tests {
     }
 
     #[test]
-    fn a_connect_is_added_only_once_it_has_closed() {
+    fn a_connect_counts_as_closed_only_once_it_is_gone() {
         let socket = |local: &str, remote: &str| SocketSnapshot {
             pid: 1,
             command: "curl".into(),
@@ -345,16 +350,41 @@ mod tests {
             interface: None,
             status: None,
         };
-        let mut sockets = vec![socket("192.168.1.5:40000", "1.1.1.1:443")];
-        add_closed(
-            &mut sockets,
+        let gone = closed(
+            &[socket("192.168.1.5:40000", "1.1.1.1:443")],
             vec![
                 socket("192.168.1.5:0", "1.1.1.1:443"),
+                socket("0.0.0.0:0", "1.1.1.1:443"),
                 socket("192.168.1.5:0", "8.8.8.8:443"),
             ],
         );
-        assert_eq!(sockets.len(), 2);
-        assert_eq!(sockets[1].remote, Some("8.8.8.8:443".parse().unwrap()));
+        assert_eq!(gone.len(), 1);
+        assert_eq!(gone[0].remote, Some("8.8.8.8:443".parse().unwrap()));
+    }
+
+    #[test]
+    fn udp_with_no_source_address_is_judged_by_its_device_then_its_route() {
+        let full = host(true, false);
+        let udp = |interface: Option<&str>, route: &str| {
+            let mut socket = SocketSnapshot {
+                pid: 1,
+                command: "dig".into(),
+                local: "0.0.0.0:0".parse().unwrap(),
+                remote: Some("1.1.1.1:53".parse().unwrap()),
+                protocol: SocketProtocol::Udp,
+                interface: interface.map(str::to_string),
+                status: None,
+            };
+            let remote = "1.1.1.1".parse().unwrap();
+            classify_one(&mut socket, remote, Some(route), false, &full, &addresses());
+            (socket.interface.unwrap(), socket.status.unwrap())
+        };
+        // Bound to Wi-Fi while the tunnel holds the route: a DNS leak.
+        assert_eq!(
+            udp(Some("en0"), "utun4"),
+            ("en0".into(), SocketStatus::Leak)
+        );
+        assert_eq!(udp(None, "utun4"), ("utun4".into(), SocketStatus::InTunnel));
     }
 
     #[test]

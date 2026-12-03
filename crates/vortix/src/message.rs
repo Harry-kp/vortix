@@ -124,10 +124,17 @@ pub enum Message {
     Quit,
     /// Background telemetry update
     Telemetry(TelemetryUpdate),
-    /// Which tunnel each app's connections use, read under tunnel `epoch`.
+    /// Which tunnel each app's connections use, read under tunnel `epoch`:
+    /// those open now, and those that closed since the last check.
     Apps {
         epoch: u64,
-        sockets: Result<Vec<crate::platform::SocketSnapshot>, String>,
+        sockets: Result<
+            (
+                Vec<crate::platform::SocketSnapshot>,
+                Vec<crate::platform::SocketSnapshot>,
+            ),
+            String,
+        >,
     },
     /// Periodic heartbeat tick
     Tick,
