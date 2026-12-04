@@ -142,6 +142,13 @@ fn start() -> Result<Watch, String> {
         .set_global("NETFILTER_DROP", &netfilter_drop, true)
         .load(aya::include_bytes_aligned!("connects.bpf.o"))
         .map_err(|e| e.to_string())?;
+    // The loader parsed the kernel's type data (several MB); glibc keeps that freed memory.
+    #[cfg(target_env = "gnu")]
+    // SAFETY: malloc_trim only hands free heap pages back to the kernel.
+    #[allow(unsafe_code)]
+    unsafe {
+        libc::malloc_trim(0);
+    }
     attach_tracepoint(&mut ebpf, "connects", "sock", "inet_sock_set_state")?;
     attach_tracepoint(&mut ebpf, "execs", "sched", "sched_process_exec")?;
     // UDP and drop counts are extra: without them TCP is still caught as it starts.

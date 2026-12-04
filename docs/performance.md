@@ -65,7 +65,7 @@ The dashboard's work while it is open, measured on the Linux lab at 80×24 with
 | Dashboard | CPU | Memory | Programs run per minute |
 |---|---|---|---|
 | No tunnel | about 4% | 11 MB | about 120 |
-| Tunnel up | about 5% | 14 MB | about 230 |
+| Tunnel up | about 5% | 13 MB | about 230 |
 
 Compare a release candidate with the last release on the same machine before shipping; a jump in
 programs per minute is the usual sign of a new per-check subprocess. Rules that keep it there:
@@ -81,4 +81,5 @@ programs per minute is the usual sign of a new per-check subprocess. Rules that 
   `sudo sysctl kernel.bpf_stats_enabled=1` then `sudo bpftool prog show` gives each program's
   calls and time; it measured 140 ns per UDP send and 150 ns per TCP state change.
 - **Loading the probe parses the kernel's type data** (aya, several MB) even though the probe uses
-  none: memory peaks at about 25 MB for a moment while it loads.
+  none: memory peaks at about 25 MB for a moment while it loads. On glibc builds Vortix then hands
+  the freed memory back (`malloc_trim`), about 2 MB; musl builds keep it.
