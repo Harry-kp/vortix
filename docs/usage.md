@@ -119,8 +119,9 @@ while a tunnel is up.
   `… z shows all`. A leaking app is named here, with what to do: restart it, or set the kill
   switch to `VPN-only` to block it. On Linux, while the kill switch blocks, it also says how many
   packets the firewall dropped and from which apps (`It stopped 40 packets from 2 apps: dropbox 37, curl 3.`);
-  another firewall's drops in that time count too, and connections opened before the tunnel came
-  up do not.
+  another firewall's drops in that time count too; connections opened before the tunnel came
+  up, the first seconds of a block (until the next app check), and a program's second and later
+  new UDP sockets within one second do not.
 - **Apps** (Throughput): one line per app and interface with its status (the same as
   [`vortix audit`](#diagnostics): `LEAK`, `blocked`, `vpn`, `vpn itself`, `incoming`, `direct`)
   and how many connections it has, leaks first (on Linux a `blocked` line also says how many packets

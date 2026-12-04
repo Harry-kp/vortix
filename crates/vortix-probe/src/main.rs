@@ -216,6 +216,8 @@ fn udp(ctx: &SockAddrContext, family: u16, sendmsg: bool) -> Result<(), i64> {
     if addr.protocol != IPPROTO_UDP {
         return Ok(());
     }
+    // Context reads stay first, in this shape: the verifier refuses a context
+    // field read through a pointer the compiler kept from an earlier one.
     let mut daddr = [0u8; 16];
     let mut saddr = [0u8; 16];
     if family == AF_INET {
@@ -231,16 +233,13 @@ fn udp(ctx: &SockAddrContext, family: u16, sendmsg: bool) -> Result<(), i64> {
             saddr[i * 4..i * 4 + 4].copy_from_slice(&s[i].to_ne_bytes());
         }
     }
-    let pid = (bpf_get_current_pid_tgid() >> 32) as u32;
-    let comm = program_name(pid)?;
+    let port = u16::from_be(addr.user_port as u16);
+    let ifindex = sock.bound_dev_if;
     // SAFETY: as above.
     let key = unsafe { (*ctx.sock_addr).__bindgen_anon_1.sk } as u64;
-    // A closed socket's memory is reused, so an entry from another process is stale.
-    // SAFETY: the owner is plain data copied out of the map.
-    if unsafe { SOCKS.get(&key) }.is_none_or(|owner| owner.pid != pid) {
-        SOCKS.insert(&key, &Owner { pid, comm }, 0)?;
-    }
-    let port = u16::from_be(addr.user_port as u16);
+    let pid = (bpf_get_current_pid_tgid() >> 32) as u32;
+    // This runs on every datagram sent on the machine: map work waits until the
+    // once-a-second check below says there is something to report.
     let dest = Dest { pid, family, port, addr: daddr };
     // SAFETY: the timestamp is plain data copied out of the map.
     let now = unsafe { bpf_ktime_get_ns() };
@@ -248,6 +247,11 @@ fn udp(ctx: &SockAddrContext, family: u16, sendmsg: bool) -> Result<(), i64> {
         return Ok(());
     }
     UDP_SEEN.insert(&dest, &now, 0)?;
+    let comm = program_name(pid)?;
+    // Written as it reports, so a reused socket gets its new owner. A program
+    // opening a new socket per query has one recorded per second: drops from
+    // the others are not counted.
+    SOCKS.insert(&key, &Owner { pid, comm }, 0)?;
     let event = Connect {
         pid,
         family,
@@ -255,7 +259,7 @@ fn udp(ctx: &SockAddrContext, family: u16, sendmsg: bool) -> Result<(), i64> {
         saddr,
         daddr,
         comm,
-        ifindex: sock.bound_dev_if,
+        ifindex,
         protocol: IPPROTO_UDP,
     };
     EVENTS.output(&event, 0).map_err(i64::from)

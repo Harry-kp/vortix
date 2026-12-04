@@ -2050,7 +2050,27 @@ fn a_closed_connection_stays_listed_for_a_minute() {
             }),
         });
     };
+    app.handle_message(Message::Apps {
+        epoch,
+        check: Ok(crate::control::apps::Check {
+            open: vec![dns.clone()],
+            ..Default::default()
+        }),
+    });
+    check(&mut app, Vec::new());
+    assert_eq!(
+        app.runtime.apps.len(),
+        1,
+        "open at one check and closed by the next: still listed"
+    );
+    app.runtime.apps_closed.clear();
+    check(&mut app, vec![dns.clone()]);
     check(&mut app, vec![dns]);
+    assert_eq!(
+        app.runtime.apps_closed.len(),
+        1,
+        "a flow reported again is kept once"
+    );
     check(&mut app, Vec::new());
     assert_eq!(app.runtime.apps.len(), 1, "still listed at the next check");
     let minute_ago = std::time::Instant::now()
@@ -2059,6 +2079,33 @@ fn a_closed_connection_stays_listed_for_a_minute() {
     app.runtime.apps_closed[0].0 = minute_ago;
     check(&mut app, Vec::new());
     assert!(app.runtime.apps.is_empty(), "gone after a minute");
+}
+
+/// A connection judged again (the kill switch now blocks it) is one line, not a closed old copy.
+#[test]
+fn a_connection_judged_again_is_listed_once() {
+    use crate::platform::{SocketProtocol, SocketSnapshot, SocketStatus};
+    let mut app = test_app();
+    let sync = |status| SocketSnapshot {
+        pid: 9,
+        command: "dropbox".into(),
+        local: "192.168.1.5:5000".parse().unwrap(),
+        remote: Some("1.1.1.1:443".parse().unwrap()),
+        protocol: SocketProtocol::Tcp,
+        interface: Some("en0".into()),
+        status: Some(status),
+    };
+    let epoch = app.runtime.telemetry_epoch;
+    for status in [SocketStatus::Leak, SocketStatus::Blocked] {
+        app.handle_message(Message::Apps {
+            epoch,
+            check: Ok(crate::control::apps::Check {
+                open: vec![sync(status)],
+                ..Default::default()
+            }),
+        });
+    }
+    assert_eq!(app.runtime.apps, vec![sync(SocketStatus::Blocked)]);
 }
 
 #[test]

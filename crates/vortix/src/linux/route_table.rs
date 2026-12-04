@@ -91,13 +91,30 @@ impl LinuxRouteTable {
         Self::route_interface_for(crate::platform::INTERNET_ROUTE_PROBE)
     }
 
-    /// [`Self::route_interface_for`] for each target; `ip route get` is fast
-    /// enough here (337 routes connect in 5 s).
+    /// [`Self::route_interface_for`] for each target, from one `ip` process: the
+    /// app check asks this for every remote every few seconds.
     #[must_use]
     pub fn route_interfaces_for(targets: &[IpAddr]) -> Vec<DefaultRouteObservation> {
+        if targets.is_empty() {
+            return Vec::new();
+        }
+        let script = targets
+            .iter()
+            .map(|target| format!("route get {target}\n"))
+            .collect::<Vec<_>>()
+            .concat();
+        // xtask:allow-shell-regression: `ip route get` is the supported Linux route-selection proof; `-batch` asks for many in one process.
+        let spec = CommandSpec::oneshot("ip", vec!["-force".into(), "-batch".into(), "-".into()])
+            .stdin(script.into_bytes())
+            .timeout(ROUTE_QUERY_TIMEOUT)
+            .output_limit(4 * 1024 * 1024);
+        let text = crate::process::run(spec)
+            .map(|output| output.stdout_lossy().into_owned())
+            .inspect_err(|e| tracing::info!("route lookups failed: {e}"))
+            .unwrap_or_default();
         targets
             .iter()
-            .map(|target| Self::route_interface_for(*target))
+            .map(|target| batch_answer(&text, *target))
             .collect()
     }
 
@@ -174,6 +191,30 @@ fn route_get(target: IpAddr) -> Option<String> {
     output
         .success()
         .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// `target`'s answer in `ip -batch` output: each starts on an unindented line
+/// whose first or second word (after a type such as `local`) is the address.
+/// A query `ip` refused has no answer.
+fn batch_answer(text: &str, target: IpAddr) -> DefaultRouteObservation {
+    let mut lines = text.lines().skip_while(|line| {
+        line.starts_with(char::is_whitespace)
+            || !line
+                .split_whitespace()
+                .take(2)
+                .any(|word| word.parse::<IpAddr>().is_ok_and(|word| word == target))
+    });
+    let Some(first) = lines.next() else {
+        return DefaultRouteObservation::ProbeFailed;
+    };
+    let answer = std::iter::once(first)
+        .chain(lines.take_while(|line| line.starts_with(char::is_whitespace)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    parse_interface(&answer).map_or(
+        DefaultRouteObservation::NoDefaultRoute,
+        DefaultRouteObservation::Interface,
+    )
 }
 
 fn selected_gateway(target: IpAddr) -> Option<String> {
@@ -399,6 +440,34 @@ mod tests {
     fn parse_interface_returns_none_when_dev_has_no_value() {
         let text = "8.8.8.8 via 192.168.1.1 dev\n";
         assert_eq!(parse_interface(text), None);
+    }
+
+    #[test]
+    fn each_target_gets_its_own_answer_from_one_batch() {
+        let text = "1.1.1.1 via 192.168.1.1 dev wlp3s0 src 192.168.1.97 uid 1000 \n    cache \n\
+                    local 127.0.0.1 dev lo table local src 127.0.0.1 uid 1000 \n    cache <local> \n\
+                    2606:4700::1111 from :: via fe80::1 dev wg0 proto ra metric 600 pref low\n";
+        let answer = |target: &str| batch_answer(text, target.parse().unwrap());
+        assert_eq!(
+            answer("1.1.1.1"),
+            DefaultRouteObservation::Interface("wlp3s0".into())
+        );
+        assert_eq!(
+            answer("127.0.0.1"),
+            DefaultRouteObservation::Interface("lo".into())
+        );
+        assert_eq!(
+            answer("2606:4700::1111"),
+            DefaultRouteObservation::Interface("wg0".into())
+        );
+        // `ip` refused it: no line of its own, never another target's answer.
+        assert_eq!(answer("1.1.1.2"), DefaultRouteObservation::ProbeFailed);
+        // `ip` and Rust write some IPv6 addresses differently.
+        let mapped = "::1.2.3.4 dev wg0 src fd00::2 metric 1024 pref medium\n";
+        assert_eq!(
+            batch_answer(mapped, "::102:304".parse().unwrap()),
+            DefaultRouteObservation::Interface("wg0".into())
+        );
     }
 
     #[test]

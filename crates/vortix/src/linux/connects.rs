@@ -9,6 +9,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Mutex, PoisonError};
 
 use aya::maps::{HashMap, MapData, RingBuf};
+use aya::programs::trace_point::TracePointLinkId;
 use aya::programs::{CgroupAttachMode, CgroupSockAddr, ProgramError, TracePoint};
 use aya::{Ebpf, EbpfLoader};
 
@@ -16,11 +17,14 @@ use crate::platform::{SocketProtocol, SocketSnapshot};
 
 struct Watch {
     /// Keeps the probe attached; the kernel detaches it when Vortix exits.
-    _ebpf: Ebpf,
+    ebpf: Ebpf,
     events: RingBuf<MapData>,
     /// `None` when the kernel does not label firewall drops.
     /// Keyed by the probe's `Owner`: process id, then its starting name.
     drops: Option<HashMap<MapData, [u8; 20], u64>>,
+    /// The drop counter runs on every freed packet, so it is attached only
+    /// while the kill switch blocks.
+    counting: Option<TracePointLinkId>,
 }
 
 static WATCH: Mutex<Option<Result<Watch, String>>> = Mutex::new(None);
@@ -63,9 +67,35 @@ pub fn recent_connects() -> Vec<SocketSnapshot> {
 pub fn kill_switch_stops(blocking: bool) -> Vec<(String, u64)> {
     let mut watch = WATCH.lock().unwrap_or_else(PoisonError::into_inner);
     let Some(Ok(Watch {
-        drops: Some(drops), ..
+        ebpf,
+        drops: drops_map,
+        counting,
+        ..
     })) = watch.as_mut()
     else {
+        return Vec::new();
+    };
+    if drops_map.is_some() && blocking != counting.is_some() {
+        let switched = tracepoint(ebpf, "drops").and_then(|program| match counting.take() {
+            None => program
+                .attach("skb", "kfree_skb")
+                .map(|link| *counting = Some(link))
+                .map_err(|e| e.to_string()),
+            Some(link) => program.detach(link).map_err(|e| e.to_string()),
+        });
+        if let Err(e) = switched {
+            tracing::info!("kill switch stops not counted: {e}");
+            if blocking {
+                // Not retried: the counter would fail again on every check.
+                *drops_map = None;
+            } else {
+                // Its link is gone but it still runs: unload the probe; the next check reloads it.
+                *watch = None;
+                return Vec::new();
+            }
+        }
+    }
+    let Some(drops) = drops_map else {
         return Vec::new();
     };
     let counts: Vec<([u8; 20], u64)> = drops.iter().flatten().collect();
@@ -119,7 +149,8 @@ fn start() -> Result<Watch, String> {
         tracing::info!("UDP hooks not attached, UDP apps are sampled: {e}");
     }
     let drops = drop_reason.and_then(|_| {
-        attach_tracepoint(&mut ebpf, "drops", "skb", "kfree_skb")
+        tracepoint(&mut ebpf, "drops")
+            .and_then(|program| program.load().map_err(|e| e.to_string()))
             .and_then(|()| {
                 ebpf.take_map("DROPS")
                     .ok_or_else(|| "the probe has no drop counts".into())
@@ -133,9 +164,10 @@ fn start() -> Result<Watch, String> {
         .ok_or("the probe has no event buffer")?;
     let events = RingBuf::try_from(events).map_err(|e| e.to_string())?;
     Ok(Watch {
-        _ebpf: ebpf,
+        ebpf,
         events,
         drops,
+        counting: None,
     })
 }
 
@@ -146,13 +178,16 @@ fn attach_tracepoint(
     name: &str,
 ) -> Result<(), String> {
     let error = |e: ProgramError| e.to_string();
-    let program: &mut TracePoint = ebpf
-        .program_mut(program)
-        .ok_or("the probe has no program")?
-        .try_into()
-        .map_err(error)?;
+    let program = tracepoint(ebpf, program)?;
     program.load().map_err(error)?;
     program.attach(category, name).map(|_| ()).map_err(error)
+}
+
+fn tracepoint<'a>(ebpf: &'a mut Ebpf, program: &str) -> Result<&'a mut TracePoint, String> {
+    ebpf.program_mut(program)
+        .ok_or("the probe has no program")?
+        .try_into()
+        .map_err(|e: ProgramError| e.to_string())
 }
 
 /// The `reason` field's offset in `skb:kfree_skb` and its value for a firewall

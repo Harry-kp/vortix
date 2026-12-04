@@ -367,6 +367,7 @@ impl App {
         if epoch != self.runtime.telemetry_epoch {
             return;
         }
+        let first = self.runtime.last_apps_check.is_none();
         self.runtime.last_apps_check = Some(Instant::now());
         let check = match check {
             Ok(check) => check,
@@ -377,8 +378,29 @@ impl App {
         };
         let now = Instant::now();
         let kept = &mut self.runtime.apps_closed;
-        kept.retain(|(seen, _)| now.duration_since(*seen) < constants::APPS_KEEP_CLOSED);
-        kept.extend(check.closed.into_iter().map(|socket| (now, socket)));
+        // The same connection, whatever it was judged at each check.
+        let same = |a: &crate::platform::SocketSnapshot, b: &crate::platform::SocketSnapshot| {
+            (a.pid, &a.protocol, a.local, a.remote) == (b.pid, &b.protocol, b.local, b.remote)
+        };
+        // Open at the last check and gone now: the probe will not report it again.
+        // Not after a tunnel change: the last check judged other routes.
+        let mut closed = check.closed;
+        if !first {
+            for s in &self.runtime.apps {
+                let listed =
+                    |list: &[crate::platform::SocketSnapshot]| list.iter().any(|o| same(o, s));
+                if !listed(&check.open) && !listed(&closed) && !kept.iter().any(|(_, k)| same(k, s))
+                {
+                    closed.push(s.clone());
+                }
+            }
+        }
+        // A flow still sending is reported again at the next check: keep it once, as of now.
+        kept.retain(|(seen, socket)| {
+            now.duration_since(*seen) < constants::APPS_KEEP_CLOSED
+                && !closed.iter().any(|c| same(c, socket))
+        });
+        kept.extend(closed.into_iter().map(|socket| (now, socket)));
         let mut sockets = check.open;
         sockets.extend(kept.iter().map(|(_, socket)| socket.clone()));
         self.runtime.apps_stopped = check.stopped;

@@ -748,18 +748,15 @@ impl RealRunner {
         })?;
         let mut process_group = ProcessGroupGuard::new(&child, spec.terminate_process_group);
 
-        // Optionally write stdin.
-        if let Some(stdin_bytes) = &spec.stdin_bytes {
-            if let Some(mut stdin) = child.stdin.take() {
-                stdin
-                    .write_all(stdin_bytes)
-                    .await
-                    .map_err(|e| ProcessError::IoError {
-                        program: spec.program.clone(),
-                        source: e,
-                    })?;
-                drop(stdin);
-            }
+        // Written while the output drains: a program that answers as it reads
+        // (`ip -batch`) fills its output pipe and stops reading, so writing all
+        // input first deadlocks once both pipes fill. A failed write shows in
+        // the program's own exit status and error output.
+        if let (Some(stdin_bytes), Some(mut stdin)) = (spec.stdin_bytes.clone(), child.stdin.take())
+        {
+            tokio::spawn(async move {
+                let _ = stdin.write_all(&stdin_bytes).await;
+            });
         }
 
         let streamed_limit = spec.stdout_lines.is_some().then_some(1024 * 1024);
@@ -940,6 +937,18 @@ mod tests {
         let outcome = RealRunner::new().run_blocking(spec).unwrap();
         assert_eq!(outcome.stdout_lossy().trim(), uid.to_string());
         assert_ne!(uid, 0);
+    }
+
+    /// A program that answers as it reads gets all its input: writing it all
+    /// before reading once deadlocked when both pipes filled.
+    #[test]
+    fn input_larger_than_a_pipe_reaches_a_program_that_answers_as_it_reads() {
+        let input = vec![b'x'; 4 * 1024 * 1024];
+        let mut spec = CommandSpec::oneshot("/bin/cat", Vec::new()).stdin(input.clone());
+        spec.timeout = Some(Duration::from_secs(10));
+        spec.output_limit = Some(8 * 1024 * 1024);
+        let outcome = RealRunner::new().run_blocking(spec).unwrap();
+        assert_eq!(outcome.stdout.len(), input.len());
     }
 
     /// A set stop flag ends the child well before its timeout.
