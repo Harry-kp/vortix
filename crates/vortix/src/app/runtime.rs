@@ -331,8 +331,11 @@ impl App {
                 let connects = crate::platform::recent_connects();
                 let judge = |sockets: &mut Vec<crate::platform::SocketSnapshot>| {
                     crate::control::apps::classify(sockets, &host);
-                    // No owner: closed (TIME_WAIT) or the kernel's own, not an app.
-                    sockets.retain(|s| s.status.is_some() && s.pid != 0);
+                    // No owner: closed (TIME_WAIT) or the kernel's own, not an app. Vortix's
+                    // own lookups (the real address, before a tunnel) are not the user's apps.
+                    sockets.retain(|s| {
+                        s.status.is_some() && s.pid != 0 && s.pid != std::process::id()
+                    });
                 };
                 let stopped = crate::platform::kill_switch_stops(host.blocking);
                 let check = crate::platform::SocketAudit::snapshot()

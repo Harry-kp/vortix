@@ -127,7 +127,8 @@ while a tunnel is up.
   and how many connections it has, leaks first (on Linux a `blocked` line also says how many packets
   the kill switch stopped: `blocked  37 stopped`); connections within this machine, and closed ones
   no app owns any more, are left out; a connection too short for a check stays listed for a minute. Each app that starts leaking is logged once in the Event Log. Checked every 3 seconds while a tunnel is
-  up. On Linux, connections are also caught as they start (an eBPF probe): TCP when it connects,
+  up. Vortix's own lookups are left out. On Linux, when the kernel allows it (5.8 or newer, eBPF not locked
+  down), connections are also caught as they start (an eBPF probe): TCP when it connects,
   UDP (DNS, QUIC, calls) when it first sends to an address, so short ones are listed too, and a DNS
   lookup around the VPN shows under the app that made it. On macOS a connection shorter than 3
   seconds can be missed. Containers and VMs have their own network: their open connections are

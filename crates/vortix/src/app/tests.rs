@@ -2655,6 +2655,37 @@ fn an_unexpected_drop_counts_once() {
     assert_eq!(app.runtime.connection_drops, 1);
 }
 
+/// Turning on VPN-only judges apps again: a leak seen before it is not kept.
+#[test]
+fn a_kill_switch_that_starts_blocking_drops_the_old_verdicts() {
+    use crate::control::killswitch::KillSwitchMode;
+    use crate::control::Snapshot;
+    use crate::platform::{SocketProtocol, SocketSnapshot, SocketStatus};
+    let mut app = test_app();
+    app.runtime.apps_closed.push((
+        std::time::Instant::now(),
+        SocketSnapshot {
+            pid: 9,
+            command: "backup-agent".into(),
+            local: "192.168.1.5:5000".parse().unwrap(),
+            remote: Some("1.1.1.1:443".parse().unwrap()),
+            protocol: SocketProtocol::Tcp,
+            interface: Some("en0".into()),
+            status: Some(SocketStatus::Leak),
+        },
+    ));
+    app.runtime.last_apps_check = Some(std::time::Instant::now());
+    app.apply_control_snapshot(std::sync::Arc::new(Snapshot {
+        kill_switch: KillSwitchMode::AlwaysOn,
+        ..Snapshot::default()
+    }));
+    assert!(app.runtime.apps_closed.is_empty());
+    assert!(
+        app.runtime.last_apps_check.is_none(),
+        "checked again at once"
+    );
+}
+
 /// A snapshot published before the engine handled an answer still lists
 /// the prompt; it must not reopen the dialog the user just closed.
 #[test]
