@@ -84,9 +84,15 @@ pub fn kill_switch_stops(blocking: bool) -> Vec<(String, u64)> {
             Some(link) => program.detach(link).map_err(|e| e.to_string()),
         });
         if let Err(e) = switched {
-            // Not retried: the counter would fail again on every check.
             tracing::info!("kill switch stops not counted: {e}");
-            *drops_map = None;
+            if blocking {
+                // Not retried: the counter would fail again on every check.
+                *drops_map = None;
+            } else {
+                // Its link is gone but it still runs: unload the probe; the next check reloads it.
+                *watch = None;
+                return Vec::new();
+            }
         }
     }
     let Some(drops) = drops_map else {

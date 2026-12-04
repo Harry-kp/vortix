@@ -2081,6 +2081,33 @@ fn a_closed_connection_stays_listed_for_a_minute() {
     assert!(app.runtime.apps.is_empty(), "gone after a minute");
 }
 
+/// A connection judged again (the kill switch now blocks it) is one line, not a closed old copy.
+#[test]
+fn a_connection_judged_again_is_listed_once() {
+    use crate::platform::{SocketProtocol, SocketSnapshot, SocketStatus};
+    let mut app = test_app();
+    let sync = |status| SocketSnapshot {
+        pid: 9,
+        command: "dropbox".into(),
+        local: "192.168.1.5:5000".parse().unwrap(),
+        remote: Some("1.1.1.1:443".parse().unwrap()),
+        protocol: SocketProtocol::Tcp,
+        interface: Some("en0".into()),
+        status: Some(status),
+    };
+    let epoch = app.runtime.telemetry_epoch;
+    for status in [SocketStatus::Leak, SocketStatus::Blocked] {
+        app.handle_message(Message::Apps {
+            epoch,
+            check: Ok(crate::control::apps::Check {
+                open: vec![sync(status)],
+                ..Default::default()
+            }),
+        });
+    }
+    assert_eq!(app.runtime.apps, vec![sync(SocketStatus::Blocked)]);
+}
+
 #[test]
 fn theme_toggle_persists_restyles_cached_content_and_reports_success() {
     let temp = tempfile::tempdir().unwrap();
