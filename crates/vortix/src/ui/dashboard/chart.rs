@@ -249,6 +249,7 @@ fn app_lines(
                 .find(|(program, _)| status == SocketStatus::Blocked && *program == name)
                 .map(|(_, packets)| format!("  {packets} stopped"))
                 .unwrap_or_default();
+            let name = crate::ui::helpers::truncate_to_width(&name, 16);
             super::connection_details::mark_line(
                 mark,
                 format!("{name:<16} {interface:<8} {}{count}{stops}", status.label()),
@@ -293,6 +294,12 @@ mod tests {
                 connection("sccache", "lo", "127.0.0.1:4226", SocketStatus::Direct),
                 connection("dropbox", "en0", "1.1.1.1:443", SocketStatus::Leak),
                 connection("curl", "en0", "1.1.1.1:443", SocketStatus::Blocked),
+                connection(
+                    "Browser Helper (Renderer)",
+                    "utun4",
+                    "1.1.1.1:443",
+                    SocketStatus::InTunnel,
+                ),
             ],
             &[("curl".to_string(), 37)],
             60,
@@ -300,12 +307,18 @@ mod tests {
         .iter()
         .map(ToString::to_string)
         .collect();
-        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert_eq!(lines.len(), 4, "{lines:?}");
+        let column = |line: &str| line.split("utun4").next().map(|s| s.chars().count());
+        assert_eq!(
+            column(&lines[2]),
+            column(&lines[3]),
+            "a long name keeps the columns: {lines:?}"
+        );
         assert!(
             lines[0].contains("dropbox") && lines[0].contains("en0") && lines[0].contains("LEAK")
         );
         assert!(lines[1].contains("curl") && lines[1].contains("blocked  37 stopped"));
-        assert!(lines[2].contains("chrome") && lines[2].contains("vpn") && lines[2].contains("×2"));
+        assert!(lines[3].contains("chrome") && lines[3].contains("vpn") && lines[3].contains("×2"));
     }
 
     #[test]
