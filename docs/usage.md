@@ -334,14 +334,14 @@ vortix completions zsh             # bash, zsh, fish, elvish, powershell
 vortix update                      # runs `cargo install vortix --force`
 ```
 
-`vortix audit` lists every open connection with the interface it sends from (the one that owns
-its local address: on macOS a connection opened before the VPN came up stays on Wi-Fi) and a
-STATUS (JSON `status`):
+`vortix audit` lists every open connection with the interface it sends from (the device it is
+bound to; on macOS the one that owns its local address, so a connection opened before the VPN came
+up stays on Wi-Fi; otherwise where its route goes) and a STATUS (JSON `status`):
 
 | STATUS | JSON | Meaning |
 |---|---|---|
 | `vpn` | `in_tunnel` | Uses a Vortix tunnel. |
-| `LEAK` | `leak` | Meant for a tunnel (its route goes into one, or a full tunnel is up and it goes to the internet) but sends from another interface: an app bound to Wi-Fi, a connection opened before the VPN came up (reconnecting it fixes that), or IPv6 beside an IPv4-only tunnel. |
+| `LEAK` | `leak` | Meant for a tunnel (its route goes into one, or a full tunnel is up and it goes to the internet) but sends from another interface: an app bound to Wi-Fi, on macOS a connection opened before the VPN came up (reconnecting it fixes that), or IPv6 beside an IPv4-only tunnel. |
 | `blocked` | `blocked` | Would leak, and the kill switch drops it. |
 | `incoming` | `incoming` | Accepted from outside, such as an SSH session into this machine. |
 | `vpn itself` | `vpn_process` | A tunnel's own process reaching its server. |

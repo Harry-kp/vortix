@@ -13,6 +13,14 @@ pub use crate::linux::{
     LinuxDns as Dns, LinuxInterface as Interface, LinuxNetworkStats as NetworkStats,
     LinuxRouteTable as Routes, NftFirewall as Firewall, ProcSocketAudit as SocketAudit,
 };
+/// A socket's source address picks its interface: macOS keeps a connection
+/// on the interface that owns its address. Linux routes by destination, so a
+/// socket leaves the tunnel only when it is bound to another device.
+#[cfg(target_os = "macos")]
+pub const SOURCE_PICKS_INTERFACE: bool = true;
+#[cfg(target_os = "linux")]
+pub const SOURCE_PICKS_INTERFACE: bool = false;
+
 #[cfg(target_os = "macos")]
 pub use crate::macos::autoconnect;
 #[cfg(target_os = "macos")]
