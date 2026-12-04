@@ -1099,16 +1099,25 @@ fn build_resolvconf_apply_spec(interface: &str, body: Vec<u8>) -> CommandSpec {
 /// truncated every IPv6 answer at its first one, so a link's real
 /// `Current DNS Server: fe80::1` was reported as the string `fe80`.
 /// A link with `Default Route: no`, such as a mesh network's, answers only
-/// its own domains, so it is not the system's resolver.
+/// its own domains, so it is not the system's resolver. A link that claims
+/// every name (`DNS Domain: ~.`, as a full tunnel's does) gets every query.
 pub(crate) fn parse_resolvectl_status_server(text: &str) -> Option<String> {
     let mut current = Vec::new();
     let mut configured = Vec::new();
-    let answers_everything =
-        |link: &&str| !link.lines().any(|line| line.trim() == "Default Route: no");
-    for line in text
-        .split("\nLink ")
-        .filter(answers_everything)
-        .flat_map(str::lines)
+    let default_route = |link: &&str| !link.lines().any(|line| line.trim() == "Default Route: no");
+    let claims_every_name = |link: &&str| {
+        link.lines().any(|line| {
+            line.trim()
+                .strip_prefix("DNS Domain:")
+                .is_some_and(|domains| domains.split_whitespace().any(|d| d == "~."))
+        })
+    };
+    let links: Vec<&str> = text.split("\nLink ").filter(default_route).collect();
+    let catch_all = links.iter().any(claims_every_name);
+    for line in links
+        .iter()
+        .filter(|link| !catch_all || claims_every_name(link))
+        .flat_map(|link| link.lines())
     {
         let trimmed = line.trim();
         let Some((label, values)) = trimmed.split_once(':') else {
@@ -2067,6 +2076,15 @@ Current DNS Server: 100.126.242.55
         assert_eq!(
             parse_resolvectl_status_server(output),
             Some("192.168.1.100".to_string())
+        );
+    }
+
+    #[test]
+    fn a_link_that_claims_every_name_is_the_resolver_in_use() {
+        let status = "Global\n       Protocols: +LLMNR\n\nLink 3 (wlp3s0)\n    Current Scopes: DNS\nCurrent DNS Server: 192.168.1.100\n       DNS Servers: 192.168.1.100 fe80::1\n     Default Route: yes\n\nLink 142 (wg-full)\n    Current Scopes: DNS\nCurrent DNS Server: 1.1.1.1\n       DNS Servers: 1.1.1.1 2606:4700:4700::1111\n        DNS Domain: ~.\n     Default Route: yes\n";
+        assert_eq!(
+            parse_resolvectl_status_server(status).as_deref(),
+            Some("1.1.1.1")
         );
     }
 
