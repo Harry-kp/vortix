@@ -2711,27 +2711,6 @@ fn a_kill_switch_that_starts_blocking_drops_the_old_verdicts() {
     );
 }
 
-/// The check right after a change sets aside older connects and sees only what is open
-/// that instant, often nothing: the apps stay "checking" until the next, full check.
-#[test]
-fn the_check_right_after_a_change_is_not_shown_as_the_answer() {
-    let mut app = test_app();
-    let empty = || {
-        Ok(crate::control::apps::Check {
-            open: Vec::new(),
-            closed: Vec::new(),
-            stopped: Vec::new(),
-        })
-    };
-    let epoch = app.runtime.telemetry_epoch;
-    app.handle_apps(epoch, empty());
-    assert!(!app.runtime.apps_known, "not \"no app is connected\" yet");
-    app.handle_apps(epoch, empty());
-    assert!(app.runtime.apps_known);
-    app.refresh_telemetry();
-    assert!(!app.runtime.apps_known);
-}
-
 /// A snapshot published before the engine handled an answer still lists
 /// the prompt; it must not reopen the dialog the user just closed.
 #[test]

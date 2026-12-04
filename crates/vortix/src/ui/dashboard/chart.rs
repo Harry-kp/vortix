@@ -322,6 +322,60 @@ mod tests {
         assert!(lines[3].contains("chrome") && lines[3].contains("vpn") && lines[3].contains("×2"));
     }
 
+    /// The check right after a change sets aside older connects and sees only what is open
+    /// that instant: empty, it is not "no app is connected"; a leak in it is shown at once.
+    #[test]
+    fn the_check_right_after_a_change_is_an_answer_only_when_it_found_something() {
+        use crate::platform::{SocketProtocol, SocketSnapshot, SocketStatus};
+        let mut app = App::new_test();
+        let view = crate::app::connection::test_view("alpha", crate::control::Phase::Up);
+        let id = view.profile_id.clone();
+        app.set_tunnels_for_test(vec![view], Some(id));
+        let render = |app: &App| {
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(70, 10)).unwrap();
+            terminal
+                .draw(|frame| render_apps(frame, app, frame.area(), Style::default()))
+                .unwrap();
+            terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .map(ratatui::buffer::Cell::symbol)
+                .collect::<String>()
+        };
+        let check = |open| {
+            Ok(crate::control::apps::Check {
+                open,
+                closed: Vec::new(),
+                stopped: Vec::new(),
+            })
+        };
+        let epoch = app.runtime.telemetry_epoch;
+        app.handle_apps(epoch, check(Vec::new()));
+        let out = render(&app);
+        assert!(
+            out.contains("Checking which apps") && !out.contains("No app is connected"),
+            "{out}"
+        );
+        app.handle_apps(epoch, check(Vec::new()));
+        assert!(render(&app).contains("No app is connected anywhere."));
+
+        app.refresh_telemetry();
+        let leak = SocketSnapshot {
+            pid: 9,
+            command: "dropbox".into(),
+            local: "192.168.1.5:5000".parse().unwrap(),
+            remote: Some("1.1.1.1:443".parse().unwrap()),
+            protocol: SocketProtocol::Tcp,
+            interface: Some("en0".into()),
+            status: Some(SocketStatus::Leak),
+        };
+        app.handle_apps(app.runtime.telemetry_epoch, check(vec![leak]));
+        assert!(render(&app).contains("dropbox"), "a leak is shown at once");
+    }
+
     #[test]
     fn a_wide_chart_keeps_the_rate_labels() {
         let app = App::new_test();
