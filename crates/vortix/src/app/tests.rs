@@ -2004,7 +2004,7 @@ fn each_leaking_app_is_logged_once() {
         interface: Some("en0".into()),
         status: Some(SocketStatus::Leak),
     };
-    let epoch = app.runtime.telemetry_epoch;
+    let epoch = app.runtime.apps_epoch;
     app.handle_message(Message::Apps {
         epoch,
         check: Ok(crate::control::apps::Check {
@@ -2040,7 +2040,7 @@ fn a_closed_connection_stays_listed_for_a_minute() {
         interface: Some("en0".into()),
         status: Some(SocketStatus::Leak),
     };
-    let epoch = app.runtime.telemetry_epoch;
+    let epoch = app.runtime.apps_epoch;
     let check = |app: &mut App, closed: Vec<SocketSnapshot>| {
         app.handle_message(Message::Apps {
             epoch,
@@ -2095,7 +2095,7 @@ fn a_connection_judged_again_is_listed_once() {
         interface: Some("en0".into()),
         status: Some(status),
     };
-    let epoch = app.runtime.telemetry_epoch;
+    let epoch = app.runtime.apps_epoch;
     for status in [SocketStatus::Leak, SocketStatus::Blocked] {
         app.handle_message(Message::Apps {
             epoch,
