@@ -1,106 +1,70 @@
 # vortix — which apps skip your VPN
 #
-# Connected to a full tunnel while one app sends around it: the Apps view names
-# it, Security Guard turns PARTIAL and says what to do, the kill switch set to
-# VPN-only blocks it and counts what it stopped (Linux).
+# One screen tells it: a full tunnel is up, one app goes around it (Apps names it, Security
+# Guard turns PARTIAL, the Event Log says so); the kill switch set to VPN-only blocks it and
+# counts the packets it stopped.
 #
-# Prerequisites (one-time setup before recording, on Linux):
-#   1. The lab and its profiles:  ./scripts/vpn-lab.sh ensure
-#      Import wg11.conf (a full tunnel for IPv4 and IPv6) as `wg-full` into an empty
-#      config directory, so the dashboard shows only it.
-#   2. /tmp/vortix-bg.png is the backdrop. /tmp/vortix-demo-rc.sh sets the prompt and
-#      makes `sudo vortix` start Vortix on that config without a password prompt;
-#      /tmp/vortix-demo-up.sh connects `wg-full` and starts the stand-in apps in the
-#      background: `backup-agent` (a copy of curl bound to the Wi-Fi device, so it
-#      sends around the tunnel), `browser` and `chat-app` (through it), every 2 s.
-#      Delete the config's real-ip*.cache first: Vortix then never learns the real
-#      addresses, so none is on screen.
-#   3. Render the tape (vhs tapes/apps.tape), then make the GIF (below).
-
-# The MP4 is for X and other sites; the README GIF is made from it without
-# dithering, which keeps the text sharp:
-#   ffmpeg -i target/apps.mp4 -vf "fps=15,scale=1600:-1:flags=lanczos,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=none" assets/apps.gif
-Output target/apps.mp4
+# Recorded on the lab's `fedora44` VM, so the only apps on screen are the stand-ins:
+#   1. The test VPN server: scripts/vpn-lab.sh up. Import its wg11.conf as `wg-full` into an
+#      empty config directory in the VM (~/demo/config).
+#   2. In the VM, ~/demo/ holds rc.sh (prompt, console size, `sudo vortix` on that config),
+#      up.sh (connects wg-full, starts load.sh), load.sh (backup-agent: a copy of curl bound to
+#      ens2, so it goes around the tunnel; browser and chat-app through it, every 2 s) and down.sh.
+#      Chronyd is stopped, NetworkManager's connectivity check is off and the address is static,
+#      so no other program has a connection open; the console logs in by itself on ttyS0, so
+#      the recording needs no SSH connection either.
+#   3. vhs tapes/apps.tape writes target/apps-raw.mp4. BLOCKED=<s> python3 tapes/apps-compose.py
+#      adds the title and end cards, a caption per step and the lit panel, and writes
+#      target/apps.mp4 (for social posts) and target/apps.gif (cp to assets/apps.gif). BLOCKED is
+#      the second the blocked line first shows in the raw recording.
+Output target/apps-raw.mp4
 
 Set Shell "bash"
 Set Theme "Catppuccin Mocha"
-Set FontSize 30
+Set FontFamily "JetBrainsMono Nerd Font"
+Set FontSize 26
 Set Width 1920
-Set Height 1080
-Set Padding 30
-Set Margin 40
-Set MarginFill "/tmp/vortix-bg.png"
+Set Height 1090
+Set Padding 28
+Set Margin 44
+Set MarginFill "#11111b"
 Set WindowBar Colorful
 Set WindowBarSize 44
-Set BorderRadius 14
-Set Framerate 60
-Set PlaybackSpeed 1.4
+Set BorderRadius 12
+Set Framerate 30
+Set TypingSpeed 90ms
 
-# --- shell setup and the tunnel (hidden) ---
 Hide
-Type "source /tmp/vortix-demo-rc.sh && /tmp/vortix-demo-up.sh"
+Type "sudo -n virsh console fedora44 --force"
 Enter
-Sleep 8s
-Type "clear"
-Enter
-Sleep 500ms
-Show
-Sleep 600ms
-Type@110ms "sudo vortix"
-Sleep 500ms
-Enter
-Sleep 6s
-
-# === Act 1 — connected, but Security Guard says PARTIAL ===
 Sleep 3s
+Enter
+Sleep 1s
+Type "source ~/demo/rc.sh && ~/demo/up.sh && sleep 4 && clear && sudo vortix"
+Enter
+# Shown once the dashboard has picked up the tunnel and checked the apps.
+Sleep 26s
+Show
 
-# === Act 2 — the Apps view: one app sends around the tunnel ===
-# Panels cycle Profiles → Chart → Details → Security → Logs.
-Tab
-Sleep 800ms
-Type "f"
 Sleep 4s
-Type "z"
-Sleep 6s
-Type "z"
-Sleep 1500ms
 
-# === Act 3 — Security Guard names it and says what to do ===
+# The Throughput chart flips to its apps.
 Tab
-Sleep 600ms
-Tab
-Sleep 1200ms
+Sleep 700ms
 Type "f"
-Sleep 1500ms
-Type "z"
-Sleep 7s
-Type "z"
-Sleep 1500ms
+Sleep 12s
 
-# === Act 4 — kill switch to VPN-only (K twice: Off → block-on-drop → VPN-only) ===
+# Kill switch: Off → block-on-drop → VPN-only.
 Type "K"
-Sleep 1500ms
-Type "K"
-Sleep 9s
-
-# === Act 5 — the evidence counts what it stopped ===
-Type "z"
-Sleep 7s
-Type "z"
-Sleep 1500ms
-
-# === Act 6 — the Apps view: blocked, with the packets stopped ===
-Tab
-Sleep 600ms
-Tab
-Sleep 600ms
-Tab
 Sleep 1200ms
-Type "z"
-Sleep 7s
-Type "z"
-Sleep 2s
+Type "K"
+Sleep 14s
 
 Hide
 Type "q"
 Sleep 2s
+Type "~/demo/down.sh"
+Enter
+Sleep 4s
+Ctrl+]
+Sleep 1s
