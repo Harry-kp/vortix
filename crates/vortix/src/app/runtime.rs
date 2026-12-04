@@ -67,6 +67,9 @@ pub struct VpnRuntime {
     pub apps_error: Option<String>,
     pub apps_checking: bool,
     pub last_apps_check: Option<Instant>,
+    /// A full check landed since the last tunnel or kill switch change. The first check after
+    /// one sets aside the connects made before it, so it sees only what is open right then.
+    pub apps_known: bool,
     /// `(app, interface)` of the leaks already in the Event Log.
     pub(crate) leaks_logged: std::collections::HashSet<(String, String)>,
 
@@ -155,6 +158,7 @@ impl VpnRuntime {
             apps_error: None,
             apps_checking: false,
             last_apps_check: None,
+            apps_known: false,
             leaks_logged: std::collections::HashSet::new(),
             scanner_first_tick_done: false,
 
@@ -295,6 +299,7 @@ impl App {
         self.runtime.last_egress_check = None;
         self.runtime.telemetry_epoch += 1;
         self.runtime.last_apps_check = None;
+        self.runtime.apps_known = false;
         self.runtime.apps_closed.clear();
         if let Some(nudge) = &self.runtime.telemetry_nudge {
             let _ = nudge.send(self.runtime.telemetry_epoch);
@@ -430,6 +435,7 @@ impl App {
         }
         self.runtime.leaks_logged = leaks;
         self.runtime.apps = sockets;
+        self.runtime.apps_known = !first;
         self.runtime.apps_error = None;
     }
 

@@ -170,7 +170,7 @@ fn render_apps(frame: &mut Frame, app: &App, area: Rect, border_style: Style) {
         Some("Connect a VPN to see which apps use it.".to_string())
     } else if let Some(error) = &app.runtime.apps_error {
         Some(format!("Could not read the connections: {error}"))
-    } else if app.runtime.last_apps_check.is_none() {
+    } else if !app.runtime.apps_known {
         Some("Checking which apps use the VPN…".to_string())
     } else {
         None
