@@ -1437,8 +1437,13 @@ fn build_evidence(app: &App, s: &PanelState) -> Vec<Line<'static>> {
         let mut lines = reading("Apps", &apps.value(), None, w);
         if !apps.leaking.is_empty() {
             let advice = format!(
-                "{} send outside the VPN. Set the kill switch to {} (K) to block it.",
+                "{} {} outside the VPN. Set the kill switch to {} (K) to block it.",
                 apps.leaking.join(", "),
+                if apps.leaking.len() == 1 {
+                    "sends"
+                } else {
+                    "send"
+                },
                 KillSwitchMode::AlwaysOn.display_name()
             );
             lines.extend(explain(&advice, w));
@@ -1895,7 +1900,7 @@ mod tests {
         );
         flipped(&mut app);
         let out = render_to_string(&app, 60, 22);
-        assert!(out.contains("dropbox send outside the VPN"), "{out}");
+        assert!(out.contains("dropbox sends outside the VPN"), "{out}");
     }
 
     #[test]
