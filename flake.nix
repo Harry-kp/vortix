@@ -14,7 +14,13 @@
         craneLib = crane.mkLib pkgs;
 
         commonArgs = {
-          src = craneLib.cleanCargoSource ./.;
+          # The Linux build embeds the prebuilt eBPF probe, which cleanCargoSource drops.
+          src = pkgs.lib.cleanSourceWith {
+            src = ./.;
+            name = "source";
+            filter = path: type:
+              pkgs.lib.hasSuffix ".bpf.o" path || craneLib.filterCargoSources path type;
+          };
           strictDeps = true;
         };
 
