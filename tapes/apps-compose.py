@@ -32,7 +32,7 @@ STEPS = [
     (5.0, 10.6, "apps", "Press f on the chart: every app, and the network it really uses"),
     (10.6, 16.6, "guard", "One app goes around the VPN, and Security Guard says so"),
     (16.6, BLOCKED, "guard", "Set the kill switch to VPN-only with K"),
-    (BLOCKED, END, "apps", "The leak is blocked, and Vortix counts the packets it stopped"),
+    (BLOCKED, END, "apps", "The leak is blocked, and on Linux Vortix counts the packets it stopped"),
 ]
 
 
@@ -99,7 +99,7 @@ def run(args, out):
 def main():
     body()
     card("intro", 3.2, [
-        ("vortix 0.7.0", SEMI, 40, ACCENT, 440),
+        ("vortix", SEMI, 40, ACCENT, 440),
         ("See which apps skip your VPN", BOLD, 84, "white", 520),
         ("A per-app view in the terminal, on Linux and macOS", REG, 38, "0xa6adc8", 660),
     ])

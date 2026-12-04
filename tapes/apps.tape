@@ -5,7 +5,7 @@
 # counts the packets it stopped.
 #
 # Recorded on the lab's `fedora44` VM, so the only apps on screen are the stand-ins:
-#   1. The test VPN server: scripts/vpn-lab.sh up. Import its wg11.conf as `wg-full` into an
+#   1. The test VPN server: scripts/vpn-lab.sh ensure. Import its wg11.conf as `wg-full` into an
 #      empty config directory in the VM (~/demo/config).
 #   2. In the VM, ~/demo/ holds rc.sh (prompt, console size, `sudo vortix` on that config),
 #      up.sh (connects wg-full, starts load.sh), load.sh (backup-agent: a copy of curl bound to
@@ -13,7 +13,9 @@
 #      Chronyd is stopped, NetworkManager's connectivity check is off and the address is static,
 #      so no other program has a connection open; the console logs in by itself on ttyS0, so
 #      the recording needs no SSH connection either.
-#   3. vhs tapes/apps.tape writes target/apps-raw.mp4. BLOCKED=<s> python3 tapes/apps-compose.py
+#   3. Fonts: JetBrainsMono Nerd Font (Regular, SemiBold, Bold) in ~/.local/share/fonts; ffmpeg
+#      and ffprobe for the compose step.
+#   4. vhs tapes/apps.tape writes target/apps-raw.mp4. BLOCKED=<s> python3 tapes/apps-compose.py
 #      adds the title and end cards, a caption per step and the lit panel, and writes
 #      target/apps.mp4 (for social posts) and target/apps.gif (cp to assets/apps.gif). BLOCKED is
 #      the second the blocked line first shows in the raw recording.
