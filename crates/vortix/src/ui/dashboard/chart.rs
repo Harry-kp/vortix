@@ -250,6 +250,7 @@ fn app_lines(
                 .map(|(_, packets)| format!("  {packets} stopped"))
                 .unwrap_or_default();
             let name = crate::ui::helpers::truncate_to_width(&name, 16);
+            let interface = crate::ui::helpers::truncate_to_width(&interface, 8);
             super::connection_details::mark_line(
                 mark,
                 format!("{name:<16} {interface:<8} {}{count}{stops}", status.label()),
@@ -296,7 +297,7 @@ mod tests {
                 connection("curl", "en0", "1.1.1.1:443", SocketStatus::Blocked),
                 connection(
                     "Browser Helper (Renderer)",
-                    "utun4",
+                    "br-0123456789ab",
                     "1.1.1.1:443",
                     SocketStatus::InTunnel,
                 ),
@@ -308,7 +309,7 @@ mod tests {
         .map(ToString::to_string)
         .collect();
         assert_eq!(lines.len(), 4, "{lines:?}");
-        let column = |line: &str| line.split("utun4").next().map(|s| s.chars().count());
+        let column = |line: &str| line.split("vpn").next().map(|s| s.chars().count());
         assert_eq!(
             column(&lines[2]),
             column(&lines[3]),
