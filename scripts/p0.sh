@@ -37,7 +37,8 @@ VX=${VX:-$PWD/target/debug/vortix}
 OS=$(uname -s)
 OUT=target/p0-results.json
 ENV_FILE=${P0_ENV_FILE:-target/p0.env}
-TM="tmux -L vortix-p0"
+# tmux runs panes through $SHELL; under sudo that is root's login shell, /usr/bin/false on macOS.
+TM="env SHELL=/bin/sh tmux -L vortix-p0"
 
 [ "$(id -u)" = 0 ] || { echo "run as root: sudo scripts/p0.sh"; exit 2; }
 [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ] || { echo "run through sudo from your own account, so SUDO_USER names you"; exit 2; }
