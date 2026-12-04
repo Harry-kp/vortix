@@ -561,7 +561,9 @@ struct AppsSummary {
 impl AppsSummary {
     fn of(app: &App) -> Option<Self> {
         use crate::platform::SocketStatus;
-        app.runtime.last_apps_check?;
+        if !app.runtime.apps_known {
+            return None;
+        }
         let mut worst: std::collections::BTreeMap<&str, SocketStatus> =
             std::collections::BTreeMap::new();
         for s in &app.runtime.apps {
@@ -1873,7 +1875,7 @@ mod tests {
         snapshot.dns.status = crate::control::DnsSecurityStatus::Protected;
         app.runtime.real_ip = Some("198.51.100.1".into());
         app.runtime.public_ip = "203.0.113.5".into();
-        app.runtime.last_apps_check = Some(Instant::now());
+        app.runtime.apps_known = true;
         let connection = |command: &str, status| crate::platform::SocketSnapshot {
             pid: 1,
             command: command.into(),
@@ -1912,7 +1914,7 @@ mod tests {
         let snapshot = std::sync::Arc::make_mut(&mut app.control_snapshot);
         snapshot.kill_switch = KillSwitchMode::AlwaysOn;
         snapshot.kill_switch_state = KillSwitchState::Blocking;
-        app.runtime.last_apps_check = Some(Instant::now());
+        app.runtime.apps_known = true;
         flipped(&mut app);
         let out = render_to_string(&app, 60, 40);
         assert!(
