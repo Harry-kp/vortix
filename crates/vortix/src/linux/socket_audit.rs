@@ -63,7 +63,6 @@ impl ProcSocketAudit {
 /// Connected sockets bound to a device, by local and remote address: `/proc/net`
 /// does not say, and a socket bound to Wi-Fi leaves a tunnel its route goes to.
 fn bound_devices() -> Vec<(SocketAddr, SocketAddr, String)> {
-    // xtask:allow-shell-regression: `ss` (iproute2, beside `ip`) reads each socket's device over sock_diag.
     let spec = crate::process::CommandSpec::oneshot("ss", vec!["-Htuan".into()])
         .output_limit(4 * 1024 * 1024);
     match crate::process::run(spec) {
@@ -72,7 +71,14 @@ fn bound_devices() -> Vec<(SocketAddr, SocketAddr, String)> {
             .lines()
             .filter_map(bound_device)
             .collect(),
-        _ => Vec::new(),
+        outcome => {
+            let why = outcome.map_or_else(
+                |e| e.to_string(),
+                |o| String::from_utf8_lossy(&o.stderr).into_owned(),
+            );
+            tracing::info!("bound devices not read, apps are judged by route: {why}");
+            Vec::new()
+        }
     }
 }
 

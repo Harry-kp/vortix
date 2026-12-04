@@ -2656,12 +2656,40 @@ fn an_unexpected_drop_counts_once() {
 }
 
 /// Turning on VPN-only judges apps again: a leak seen before it is not kept.
+/// Without a tunnel there are no apps to judge, and the header keeps the real IP.
 #[test]
 fn a_kill_switch_that_starts_blocking_drops_the_old_verdicts() {
     use crate::control::killswitch::KillSwitchMode;
-    use crate::control::Snapshot;
-    use crate::platform::{SocketProtocol, SocketSnapshot, SocketStatus};
+    use crate::control::state::Phase;
+    use crate::control::{Snapshot, TunnelView};
+    use crate::platform::{SocketProtocol, SocketSnapshot};
     let mut app = test_app();
+    add_profiles(&mut app, &["corp"]);
+    let tunnel = TunnelView {
+        profile_id: app.runtime.profiles[0].id.clone(),
+        name: "corp".into(),
+        protocol: crate::profile::ProtocolKind::WireGuard,
+        phase: Phase::Up,
+        interface: Some("utun4".into()),
+        since: std::time::SystemTime::UNIX_EPOCH,
+        routes: Vec::new(),
+        dns: Vec::new(),
+        fwmark: false,
+        details: crate::tunnel::DetailedConnectionInfo::default(),
+        health: crate::tunnel::ConnectionHealth::default(),
+    };
+    let snapshot = |tunnels: &[TunnelView], kill_switch| {
+        std::sync::Arc::new(Snapshot {
+            tunnels: tunnels.to_vec(),
+            kill_switch,
+            ..Snapshot::default()
+        })
+    };
+    app.runtime.public_ip = "203.0.113.5".into();
+    app.apply_control_snapshot(snapshot(&[], KillSwitchMode::AlwaysOn));
+    assert_eq!(app.runtime.public_ip, "203.0.113.5");
+
+    app.apply_control_snapshot(snapshot(std::slice::from_ref(&tunnel), KillSwitchMode::Off));
     app.runtime.apps_closed.push((
         std::time::Instant::now(),
         SocketSnapshot {
@@ -2671,14 +2699,11 @@ fn a_kill_switch_that_starts_blocking_drops_the_old_verdicts() {
             remote: Some("1.1.1.1:443".parse().unwrap()),
             protocol: SocketProtocol::Tcp,
             interface: Some("en0".into()),
-            status: Some(SocketStatus::Leak),
+            status: Some(crate::platform::SocketStatus::Leak),
         },
     ));
     app.runtime.last_apps_check = Some(std::time::Instant::now());
-    app.apply_control_snapshot(std::sync::Arc::new(Snapshot {
-        kill_switch: KillSwitchMode::AlwaysOn,
-        ..Snapshot::default()
-    }));
+    app.apply_control_snapshot(snapshot(&[tunnel], KillSwitchMode::AlwaysOn));
     assert!(app.runtime.apps_closed.is_empty());
     assert!(
         app.runtime.last_apps_check.is_none(),
