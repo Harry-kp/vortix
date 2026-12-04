@@ -300,6 +300,7 @@ impl App {
         self.runtime.telemetry_epoch += 1;
         self.runtime.last_apps_check = None;
         self.runtime.apps_known = false;
+        self.runtime.apps.clear();
         self.runtime.apps_closed.clear();
         if let Some(nudge) = &self.runtime.telemetry_nudge {
             let _ = nudge.send(self.runtime.telemetry_epoch);
@@ -434,8 +435,9 @@ impl App {
             leaks.insert(key);
         }
         self.runtime.leaks_logged = leaks;
+        // An empty first check is not an answer; a leak it found is.
+        self.runtime.apps_known = !first || !sockets.is_empty();
         self.runtime.apps = sockets;
-        self.runtime.apps_known = !first;
         self.runtime.apps_error = None;
     }
 
