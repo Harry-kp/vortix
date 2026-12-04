@@ -215,11 +215,22 @@ fn update_names_how_an_npm_or_downloaded_copy_updates() {
         let bin = dir.path().join(sub).join("vortix");
         std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
         std::fs::copy(env!("CARGO_BIN_EXE_vortix"), &bin).unwrap();
-        let out = Command::new(&bin)
-            .arg("-C")
-            .arg(dir.path())
-            .arg("update")
-            .output()
+        // A test thread forking meanwhile can hold the copy open for writing until it execs.
+        let out = (0..50)
+            .find_map(|_| {
+                match Command::new(&bin)
+                    .arg("-C")
+                    .arg(dir.path())
+                    .arg("update")
+                    .output()
+                {
+                    Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                        None
+                    }
+                    other => Some(other.unwrap()),
+                }
+            })
             .unwrap();
         assert_eq!(out.status.code(), Some(1));
         let stderr = String::from_utf8_lossy(&out.stderr);
