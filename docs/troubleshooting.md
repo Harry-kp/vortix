@@ -230,6 +230,11 @@ carries only IPv4. Restart the app so it reconnects through the tunnel, or set t
 `vpn-only` to block that traffic. Flip Throughput (`f`) or run `sudo vortix audit` to see each
 connection.
 
+**Short connections or "stopped" counts missing on Linux.** The eBPF probe could not load (kernel
+older than 5.8, or eBPF locked down), so apps are checked every 3 seconds as on macOS. Without
+cgroup v2, UDP is only checked every 3 seconds. A kernel that does not label firewall drops shows
+no stopped counts. Run `sudo env RUST_LOG=vortix=info vortix 2>probe.log` and read `probe.log` to see why.
+
 ## Reporting a problem
 
 [Open an issue](https://github.com/Harry-kp/vortix/issues/new/choose) with the `vortix report`

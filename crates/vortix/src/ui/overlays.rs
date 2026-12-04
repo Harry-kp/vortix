@@ -1152,7 +1152,7 @@ pub mod help {
     ),
     (
         "PARTIAL",
-        "At least one tunnel is Connected, but none owns the default route (split-only topology), OR a primary IS up but a defense row is degraded (kill switch off, a broken cipher, or DNS policy not verified). Declared subnets tunnel correctly; general internet traffic posture depends on which signal demoted the panel.",
+        "At least one tunnel is Connected, but none owns the default route (split-only topology), OR a primary IS up but a defense row is degraded (kill switch off, a broken cipher, DNS policy not verified, or an app's connections going around the tunnel). Declared subnets tunnel correctly; general internet traffic posture depends on which signal demoted the panel.",
     ),
     (
         "PROTECTED",
@@ -1181,6 +1181,10 @@ pub mod help {
     (
         "Defense → Encryption",
         "The tunnel's cipher annotated with its security grade. ChaCha20-Poly1305 / AES-GCM → modern AEAD. AES-256-CBC / AES-256-CTR → strong. 3DES / AES-128-CBC → deprecated (alarm + 'upgrade to AES-GCM' sub-line). BF / DES / RC4 / NULL → INSECURE (loud alarm + 'broken cipher' sub-line).",
+    ),
+    (
+        "Defense → Apps",
+        "While a tunnel is up: how many apps use it (`12 in VPN`), or how many the kill switch stops (`2 blocked`). `dropbox leaks` / `3 apps leak` when an app sends outside the tunnel it is meant for; this makes the verdict PARTIAL. Flip Throughput (f) to see each app. Checked every 3 seconds.",
     ),
 ];
 
@@ -1694,6 +1698,7 @@ pub mod help {
                 // Defense rows.
                 "Defense → Killswitch",
                 "Defense → Encryption",
+                "Defense → Apps",
             ] {
                 assert!(
                     labels.contains(&expected),

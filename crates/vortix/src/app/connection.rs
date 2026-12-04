@@ -132,7 +132,10 @@ impl App {
                 .ne(snapshot
                     .tunnels
                     .iter()
-                    .map(|t| (&t.profile_id, t.phase, &t.interface)));
+                    .map(|t| (&t.profile_id, t.phase, &t.interface)))
+            // Apps are judged by whether the kill switch blocks.
+            || crate::control::apps::Host::from_snapshot(&self.control_snapshot).blocking
+                != crate::control::apps::Host::from_snapshot(&snapshot).blocking;
         if let Some(profile_id) = snapshot.primary.clone().or_else(|| {
             snapshot
                 .tunnels
