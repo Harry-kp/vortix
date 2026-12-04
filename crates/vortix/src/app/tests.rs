@@ -2703,11 +2703,18 @@ fn a_kill_switch_that_starts_blocking_drops_the_old_verdicts() {
         },
     ));
     app.runtime.last_apps_check = Some(std::time::Instant::now());
+    app.runtime.public_ip = "203.0.113.5".into();
+    let telemetry = app.runtime.telemetry_epoch;
     app.apply_control_snapshot(snapshot(&[tunnel], KillSwitchMode::AlwaysOn));
     assert!(app.runtime.apps_closed.is_empty());
     assert!(
         app.runtime.last_apps_check.is_none(),
         "checked again at once"
+    );
+    assert_eq!(
+        (app.runtime.public_ip.as_str(), app.runtime.telemetry_epoch),
+        ("203.0.113.5", telemetry),
+        "the exit and the path did not change: no new public address or quality reading"
     );
 }
 

@@ -98,6 +98,8 @@ pub struct VpnRuntime {
     /// Bumped whenever the tunnel set changes; telemetry started before the
     /// bump describes an egress path that may no longer exist.
     pub telemetry_epoch: u64,
+    /// Bumped by `restart_apps`; an app check from before it is dropped.
+    pub apps_epoch: u64,
     pub(crate) cmd_tx: mpsc::Sender<Message>,
     pub(crate) cmd_rx: mpsc::Receiver<Message>,
     pub(crate) last_bytes_in: u64,
@@ -172,6 +174,7 @@ impl VpnRuntime {
             telemetry_rx: None,
             telemetry_nudge: None,
             telemetry_epoch: 0,
+            apps_epoch: 0,
             cmd_tx,
             cmd_rx,
             last_bytes_in: 0,
@@ -298,13 +301,20 @@ impl App {
         self.runtime.public_ipv6 = None;
         self.runtime.last_egress_check = None;
         self.runtime.telemetry_epoch += 1;
+        self.restart_apps();
+        if let Some(nudge) = &self.runtime.telemetry_nudge {
+            let _ = nudge.send(self.runtime.telemetry_epoch);
+        }
+    }
+
+    /// Judge the apps afresh: the routes or the kill switch changed, so the last verdicts
+    /// and a check still running are out of date.
+    pub(crate) fn restart_apps(&mut self) {
+        self.runtime.apps_epoch += 1;
         self.runtime.last_apps_check = None;
         self.runtime.apps_known = false;
         self.runtime.apps.clear();
         self.runtime.apps_closed.clear();
-        if let Some(nudge) = &self.runtime.telemetry_nudge {
-            let _ = nudge.send(self.runtime.telemetry_epoch);
-        }
     }
     /// Every few seconds while a tunnel is up, read which tunnel each app's
     /// connections use, off the UI thread.
@@ -327,7 +337,7 @@ impl App {
             return;
         }
         let host = crate::control::apps::Host::from_snapshot(&self.control_snapshot);
-        let epoch = self.runtime.telemetry_epoch;
+        let epoch = self.runtime.apps_epoch;
         // Connects from before a tunnel change were made under other routes.
         let after_change = self.runtime.last_apps_check.is_none();
         let tx = self.runtime.cmd_tx.clone();
@@ -373,7 +383,7 @@ impl App {
         check: Result<crate::control::apps::Check, String>,
     ) {
         self.runtime.apps_checking = false;
-        if epoch != self.runtime.telemetry_epoch {
+        if epoch != self.runtime.apps_epoch {
             return;
         }
         let first = self.runtime.last_apps_check.is_none();
