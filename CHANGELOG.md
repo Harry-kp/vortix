@@ -4,37 +4,34 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
-## [0.6.1] - 2026-12-04
+## [0.7.0] - 2026-12-04
 
-### Bug Fixes
+### Upgrading from 0.6.0
 
-- NetBird polish: plain missing-tool message, idle peers shown as idle
-- Treat a DHCP-only primary service as a valid DNS baseline
-- Verify DNS key absence before recording an empty baseline
-- Prove a DNS key is missing before treating it as absent
-- Roll back a connect whose network settings fail ([#448](https://github.com/Harry-kp/vortix/pull/448))
-- QA sweep: kill switch, DNS, profile security, CLI and TUI fixes
+- **Some profile lines are now refused.** OpenVPN lines that make OpenVPN, running as root, write a file (`status`, `log`, `writepid`, `genkey`, …), open a `management` interface or run a command (`dns-updown`, `client-crresponse`); a credentials file only root can read; and WireGuard `AllowedIPs` or `Endpoint` entries that do not parse (0.6.0 skipped them). The message names the line: edit the file, then run `vortix delete NAME --yes && vortix import ./NAME.ovpn`. The first `sudo vortix` after upgrading says this once.
+- **`vortix delete` under `--json` or `-q` now needs `--yes`.** Scripts that relied on it deleting without asking must add `--yes`.
 
-### Documentation
+Details are in [Upgrading from 0.6.0 to 0.7.0](https://github.com/Harry-kp/vortix/blob/main/docs/MIGRATION.md#upgrading-from-060-to-070).
 
-- Tagline says VPN TUI, every copy at once ([#441](https://github.com/Harry-kp/vortix/pull/441))
-- Tagline says kill switch, the term people search for ([#446](https://github.com/Harry-kp/vortix/pull/446))
-- Add GIGAZINE review and awesome-netbird to Featured in ([#451](https://github.com/Harry-kp/vortix/pull/451))
+### Highlights
 
-### Features
+- **See which apps skip your VPN.** Press `f` on the Throughput panel to list every app with the interface it uses and whether that is the VPN (`vpn`, `LEAK`, `blocked`, …). A leaking app turns Security Guard to `PARTIAL`, is named in its evidence with what to do, and is logged once. `sudo vortix audit` gets the same STATUS column (`status` in `--json`). On Linux, a small eBPF probe catches every connection as it starts, so even a one-second leak or a single DNS lookup around the VPN is listed, and while the kill switch blocks it shows how many packets it stopped per app. ([#453](https://github.com/Harry-kp/vortix/pull/453))
+- **The kill switch closes more leaks.** On macOS, allowed traffic is tied to the tunnel's interface and open localhost connections survive engaging it; on Linux, forwarded traffic is blocked too; and the rules come back if other software removes them. A block-on-drop block now holds across quitting and restarting Vortix, and `vortix down` with nothing connected lifts it. ([#449](https://github.com/Harry-kp/vortix/pull/449))
+- **VPN DNS works in more setups.** Linux systems that use openresolv, OpenVPN `dhcp-option DNS6` and OpenVPN 2.6 `dns` options, macOS networks whose DNS servers come only from DHCP, and IPv6-only networks on macOS. ([#447](https://github.com/Harry-kp/vortix/pull/447), [#449](https://github.com/Harry-kp/vortix/pull/449))
+- **A connect that fails part-way is undone.** If routes, DNS or the firewall cannot be applied, `vortix up` exits 1 and takes the tunnel down instead of leaving it half set up. Ctrl-C during a connect, or a killed Vortix, also leaves nothing behind. ([#448](https://github.com/Harry-kp/vortix/pull/448), [#449](https://github.com/Harry-kp/vortix/pull/449))
 
-- See which apps skip your VPN, in the dashboard and vortix audit ([#453](https://github.com/Harry-kp/vortix/pull/453))
+### Fixed
 
-### Performance
+- **NetBird:** a missing `netbird` reads "NetBird isn't installed. Install it: …" in the TUI as well as the CLI, and peers NetBird has not connected to yet show as `◌ idle` instead of offline (`idle` in `--json`). ([#433](https://github.com/Harry-kp/vortix/pull/433))
+- **Reconnect says why it stopped** (a password is needed, the profile no longer parses), and the TUI shows "Stopped — press r". ([#449](https://github.com/Harry-kp/vortix/pull/449))
+- **OpenVPN connects in more cases:** split-tunnel pushes, `route-nopull` and `pull-filter`, OpenVPN 2.4 and 2.5 logs, servers that briefly refuse, and leftover pid files. ([#449](https://github.com/Harry-kp/vortix/pull/449))
+- **The TUI fits 80×24:** dialogs, menus, toasts and help wrap instead of cutting off, and Security Guard and Details say "checking…" until they know. ([#449](https://github.com/Harry-kp/vortix/pull/449))
+- **Clearer CLI:** usage and config errors come as JSON under `--json`, out-of-range `--timeout`, `--interval` and `config.toml` values are named, `import` explains folders, archives and similar names, and `update` and `report` recognise npm and shell-installer installs. ([#449](https://github.com/Harry-kp/vortix/pull/449))
+- **Lighter on the system:** fewer helper processes on every refresh. ([#449](https://github.com/Harry-kp/vortix/pull/449))
 
-- The per-app view costs about what the dashboard did before it ([#459](https://github.com/Harry-kp/vortix/pull/459))
+### Security
 
-### Refactor
-
-- One table of VPN tools, one missing check in check_dependencies
-- Keep a DHCP-only DNS baseline as Option
-
-
+- **Profiles cannot make OpenVPN write files, run commands or open a control interface as root,** and the check runs again at connect. Inline secrets are masked in the profile viewer, and credentials in URLs stay out of logs. ([#449](https://github.com/Harry-kp/vortix/pull/449))
 
 ## [0.6.0] - 2026-11-02
 
