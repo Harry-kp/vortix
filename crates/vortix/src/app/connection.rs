@@ -132,11 +132,11 @@ impl App {
                 .ne(snapshot
                     .tunnels
                     .iter()
-                    .map(|t| (&t.profile_id, t.phase, &t.interface)))
-            // Apps are judged by whether the kill switch blocks.
-            || (!snapshot.tunnels.is_empty()
-                && crate::control::apps::blocks(&self.control_snapshot)
-                    != crate::control::apps::blocks(&snapshot));
+                    .map(|t| (&t.profile_id, t.phase, &t.interface)));
+        // Apps are judged by whether the kill switch blocks; the exit and the path are not.
+        let blocking_changed = !snapshot.tunnels.is_empty()
+            && crate::control::apps::blocks(&self.control_snapshot)
+                != crate::control::apps::blocks(&snapshot);
         if let Some(profile_id) = snapshot.primary.clone().or_else(|| {
             snapshot
                 .tunnels
@@ -185,6 +185,8 @@ impl App {
         }
         if egress_changed {
             self.refresh_telemetry();
+        } else if blocking_changed {
+            self.restart_apps();
         }
     }
 

@@ -352,7 +352,7 @@ mod tests {
                 stopped: Vec::new(),
             })
         };
-        let epoch = app.runtime.telemetry_epoch;
+        let epoch = app.runtime.apps_epoch;
         app.handle_apps(epoch, check(Vec::new()));
         let out = render(&app);
         assert!(
@@ -372,7 +372,7 @@ mod tests {
             interface: Some("en0".into()),
             status: Some(SocketStatus::Leak),
         };
-        app.handle_apps(app.runtime.telemetry_epoch, check(vec![leak]));
+        app.handle_apps(app.runtime.apps_epoch, check(vec![leak]));
         assert!(render(&app).contains("dropbox"), "a leak is shown at once");
     }
 
