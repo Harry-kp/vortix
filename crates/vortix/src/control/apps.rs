@@ -4,7 +4,9 @@
 //! interface that owns its local address, whatever the routing table says now
 //! (it keeps a connection opened before the tunnel on Wi-Fi); otherwise where
 //! the route sends it. The route to the remote says where the traffic is meant
-//! to go; the two disagreeing is a leak, unless the kill switch drops it.
+//! to go; the two disagreeing is a leak, unless the kill switch drops it. On
+//! Linux the route is looked up by destination alone: source-based `ip rule`s
+//! and per-app (fwmark, cgroup) routing are not seen.
 
 use std::net::{IpAddr, SocketAddr};
 
@@ -72,13 +74,19 @@ impl Host {
                 .collect(),
             tunnels_visible: true,
             full_tunnel: snapshot.primary.is_some(),
-            blocking: blocking(snapshot.kill_switch, snapshot.kill_switch_state),
+            blocking: blocks(snapshot),
         }
     }
 
     fn is_tunnel(&self, interface: &str) -> bool {
         self.tunnels.iter().any(|t| t.interface == interface)
     }
+}
+
+/// Whether the engine's kill switch drops traffic outside the tunnels.
+#[must_use]
+pub fn blocks(snapshot: &crate::control::Snapshot) -> bool {
+    blocking(snapshot.kill_switch, snapshot.kill_switch_state)
 }
 
 fn blocking(mode: KillSwitchMode, state: KillSwitchState) -> bool {
@@ -319,9 +327,9 @@ mod tests {
         );
     }
 
-    /// Linux routes by destination: a connection from the Wi-Fi address (opened
-    /// before the tunnel came up) is sent into the tunnel, where it fails.
-    /// Only a socket bound to the Wi-Fi device leaves it.
+    /// The Linux rule (`classify` gives Linux no addresses): a connection from the
+    /// Wi-Fi address, opened before the tunnel came up, is routed into the tunnel,
+    /// where it fails. Only a socket bound to the Wi-Fi device leaves it.
     #[test]
     fn on_linux_the_route_or_the_bound_device_decides() {
         // `classify` gives Linux no addresses to go by.

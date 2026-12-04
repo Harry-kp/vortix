@@ -116,7 +116,7 @@ while a tunnel is up.
 - **Evidence** (Security): each reading behind the verdict with its age: exit and real
   addresses, the resolvers the tunnel asked for against the ones in use, the kill switch
   with what it does, the cipher, and the apps. The failing checks come first; when they do not all fit, the last line says
-  `… z shows all`. A leaking app is named here, with what to do: restart it, or set the kill
+  `… z shows all`. A leaking app is named here, with what to do: set the kill
   switch to `VPN-only` to block it. On Linux, while the kill switch blocks, it also says how many
   packets the firewall dropped and from which apps (`It stopped 40 packets from 2 apps: dropbox 37, curl 3.`);
   another firewall's drops in that time count too; connections opened before the tunnel came

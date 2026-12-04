@@ -1437,7 +1437,7 @@ fn build_evidence(app: &App, s: &PanelState) -> Vec<Line<'static>> {
         let mut lines = reading("Apps", &apps.value(), None, w);
         if !apps.leaking.is_empty() {
             let advice = format!(
-                "{} send outside the VPN. Restart them, or set the kill switch to {} (K) to block it.",
+                "{} send outside the VPN. Set the kill switch to {} (K) to block it.",
                 apps.leaking.join(", "),
                 KillSwitchMode::AlwaysOn.display_name()
             );
