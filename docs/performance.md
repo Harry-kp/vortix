@@ -65,14 +65,15 @@ The dashboard's work while it is open, measured on the Linux lab at 80×24 with
 | Dashboard | CPU | Memory | Programs run per minute |
 |---|---|---|---|
 | No tunnel | about 4% | 11 MB | about 120 |
-| Tunnel up | about 5% | 13 MB | about 230 |
+| Tunnel up | about 5% | 13 MB | about 245 |
 
 Compare a release candidate with the last release on the same machine before shipping; a jump in
 programs per minute is the usual sign of a new per-check subprocess. Rules that keep it there:
 
 - **One subprocess per check, not one per item.** The app check (every 3 s while a tunnel is up)
-  asks for every remote's route in one `ip -batch` (`Routes::route_interfaces_for`); one `ip route
-  get` per remote once quadrupled the programs run.
+  asks for every remote's route in one `ip -batch` (`Routes::route_interfaces_for`) and, on Linux,
+  for every socket's bound device in one `ss`; one `ip route get` per remote once quadrupled the
+  programs run.
 - **The eBPF probe runs inside other programs' system calls.** Its UDP hook runs on every datagram
   the machine sends, so it does only reads before its once-a-second check per program and
   destination. The drop counter runs on every freed packet, so it is attached only while the kill
