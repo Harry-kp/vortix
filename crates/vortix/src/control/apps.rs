@@ -92,7 +92,7 @@ pub fn classify(sockets: &mut [SocketSnapshot], host: &Host) {
             .map(|r| r.ip().to_canonical())
             .filter(|ip| !ip.is_unspecified())
     };
-    // One lookup per address: Linux asks `ip route get` once per target.
+    // One lookup per distinct address.
     let mut remotes: Vec<_> = sockets.iter().filter_map(remote_ip).collect();
     remotes.sort_unstable();
     remotes.dedup();
@@ -135,22 +135,25 @@ pub struct Check {
     pub stopped: Vec<(String, u64)>,
 }
 
-/// The `connects` no longer open: connections too short for a snapshot. A
-/// connect still open is already in `open`; one reported before its local
-/// address was chosen matches on the remote alone.
+/// The `connects` no longer open, each once: connections too short for a
+/// snapshot. A connect still open is already in `open`; one reported before its
+/// local address was chosen matches on the remote alone. A UDP flow is reported
+/// again each second it sends, with the same addresses.
 #[must_use]
 pub fn closed(open: &[SocketSnapshot], connects: Vec<SocketSnapshot>) -> Vec<SocketSnapshot> {
-    connects
-        .into_iter()
-        .filter(|connect| {
-            !open.iter().any(|s| {
-                s.pid == connect.pid
-                    && s.remote == connect.remote
-                    && (connect.local.ip().is_unspecified()
-                        || s.local.ip().to_canonical() == connect.local.ip().to_canonical())
-            })
-        })
-        .collect()
+    let mut closed: Vec<SocketSnapshot> = Vec::new();
+    for connect in connects {
+        let still_open = open.iter().any(|s| {
+            s.pid == connect.pid
+                && s.remote == connect.remote
+                && (connect.local.ip().is_unspecified()
+                    || s.local.ip().to_canonical() == connect.local.ip().to_canonical())
+        });
+        if !still_open && !closed.contains(&connect) {
+            closed.push(connect);
+        }
+    }
+    closed
 }
 
 fn classify_one(
@@ -364,6 +367,7 @@ mod tests {
             vec![
                 socket("192.168.1.5:0", "1.1.1.1:443"),
                 socket("0.0.0.0:0", "1.1.1.1:443"),
+                socket("192.168.1.5:0", "8.8.8.8:443"),
                 socket("192.168.1.5:0", "8.8.8.8:443"),
             ],
         );

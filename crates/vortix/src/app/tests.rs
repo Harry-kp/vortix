@@ -2050,7 +2050,21 @@ fn a_closed_connection_stays_listed_for_a_minute() {
             }),
         });
     };
-    check(&mut app, vec![dns.clone(), dns.clone()]);
+    app.handle_message(Message::Apps {
+        epoch,
+        check: Ok(crate::control::apps::Check {
+            open: vec![dns.clone()],
+            ..Default::default()
+        }),
+    });
+    check(&mut app, Vec::new());
+    assert_eq!(
+        app.runtime.apps.len(),
+        1,
+        "open at one check and closed by the next: still listed"
+    );
+    app.runtime.apps_closed.clear();
+    check(&mut app, vec![dns.clone()]);
     check(&mut app, vec![dns]);
     assert_eq!(
         app.runtime.apps_closed.len(),

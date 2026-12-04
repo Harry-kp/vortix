@@ -32,10 +32,9 @@ struct Connect {
 #[map]
 static EVENTS: RingBuf = RingBuf::with_byte_size(64 * 1024, 0);
 
-/// A socket's UDP destination, sent to by a process → when it was last reported.
+/// A process's UDP destination → when it was last reported.
 #[repr(C)]
 struct Dest {
-    sock: u64,
     pid: u32,
     family: u16,
     port: u16,
@@ -241,7 +240,7 @@ fn udp(ctx: &SockAddrContext, family: u16, sendmsg: bool) -> Result<(), i64> {
     let pid = (bpf_get_current_pid_tgid() >> 32) as u32;
     // This runs on every datagram sent on the machine: map work waits until the
     // once-a-second check below says there is something to report.
-    let dest = Dest { sock: key, pid, family, port, addr: daddr };
+    let dest = Dest { pid, family, port, addr: daddr };
     // SAFETY: the timestamp is plain data copied out of the map.
     let now = unsafe { bpf_ktime_get_ns() };
     if unsafe { UDP_SEEN.get(&dest) }.is_some_and(|last| now - *last < UDP_EVERY_NS) {
@@ -249,7 +248,9 @@ fn udp(ctx: &SockAddrContext, family: u16, sendmsg: bool) -> Result<(), i64> {
     }
     UDP_SEEN.insert(&dest, &now, 0)?;
     let comm = program_name(pid)?;
-    // The key holds the process, so a reused socket's new owner is written here.
+    // Written as it reports, so a reused socket gets its new owner. A program
+    // opening a new socket per query has one recorded per second: drops from
+    // the others are not counted.
     SOCKS.insert(&key, &Owner { pid, comm }, 0)?;
     let event = Connect {
         pid,

@@ -12,7 +12,7 @@ cleanup() {
 }
 trap cleanup EXIT
 "${V[@]}" down >/dev/null 2>&1
-case $scen in up|apps|vpnonly) "${V[@]}" up "$profile" >/dev/null 2>&1 ;; esac
+case $scen in up|apps|vpnonly) "${V[@]}" up "$profile" >/dev/null 2>&1 || { echo "could not connect $profile" >&2; exit 1; } ;; esac
 [ "$scen" = vpnonly ] && "${V[@]}" killswitch vpn-only >/dev/null 2>&1
 tmux kill-session -t perfui 2>/dev/null
 tmux new-session -d -s perfui -x 80 -y 24 "${V[*]}"

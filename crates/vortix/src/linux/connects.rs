@@ -68,14 +68,14 @@ pub fn kill_switch_stops(blocking: bool) -> Vec<(String, u64)> {
     let mut watch = WATCH.lock().unwrap_or_else(PoisonError::into_inner);
     let Some(Ok(Watch {
         ebpf,
-        drops: Some(drops),
+        drops: drops_map,
         counting,
         ..
     })) = watch.as_mut()
     else {
         return Vec::new();
     };
-    if blocking != counting.is_some() {
+    if drops_map.is_some() && blocking != counting.is_some() {
         let switched = tracepoint(ebpf, "drops").and_then(|program| match counting.take() {
             None => program
                 .attach("skb", "kfree_skb")
@@ -84,9 +84,14 @@ pub fn kill_switch_stops(blocking: bool) -> Vec<(String, u64)> {
             Some(link) => program.detach(link).map_err(|e| e.to_string()),
         });
         if let Err(e) = switched {
+            // Not retried: the counter would fail again on every check.
             tracing::info!("kill switch stops not counted: {e}");
+            *drops_map = None;
         }
     }
+    let Some(drops) = drops_map else {
+        return Vec::new();
+    };
     let counts: Vec<([u8; 20], u64)> = drops.iter().flatten().collect();
     if !blocking {
         for (owner, _) in counts {

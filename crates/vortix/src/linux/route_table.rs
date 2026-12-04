@@ -110,6 +110,7 @@ impl LinuxRouteTable {
             .output_limit(4 * 1024 * 1024);
         let text = crate::process::run(spec)
             .map(|output| output.stdout_lossy().into_owned())
+            .inspect_err(|e| tracing::info!("route lookups failed: {e}"))
             .unwrap_or_default();
         targets
             .iter()
@@ -196,10 +197,12 @@ fn route_get(target: IpAddr) -> Option<String> {
 /// whose first or second word (after a type such as `local`) is the address.
 /// A query `ip` refused has no answer.
 fn batch_answer(text: &str, target: IpAddr) -> DefaultRouteObservation {
-    let target = target.to_string();
     let mut lines = text.lines().skip_while(|line| {
         line.starts_with(char::is_whitespace)
-            || !line.split_whitespace().take(2).any(|word| word == target)
+            || !line
+                .split_whitespace()
+                .take(2)
+                .any(|word| word.parse::<IpAddr>().is_ok_and(|word| word == target))
     });
     let Some(first) = lines.next() else {
         return DefaultRouteObservation::ProbeFailed;
@@ -459,6 +462,12 @@ mod tests {
         );
         // `ip` refused it: no line of its own, never another target's answer.
         assert_eq!(answer("1.1.1.2"), DefaultRouteObservation::ProbeFailed);
+        // `ip` and Rust write some IPv6 addresses differently.
+        let mapped = "::1.2.3.4 dev wg0 src fd00::2 metric 1024 pref medium\n";
+        assert_eq!(
+            batch_answer(mapped, "::102:304".parse().unwrap()),
+            DefaultRouteObservation::Interface("wg0".into())
+        );
     }
 
     #[test]

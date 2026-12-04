@@ -377,16 +377,18 @@ impl App {
         };
         let now = Instant::now();
         let kept = &mut self.runtime.apps_closed;
-        // A flow still sending is reported again each second: keep it once, as of now.
-        kept.retain(|(seen, socket)| {
-            now.duration_since(*seen) < constants::APPS_KEEP_CLOSED
-                && !check.closed.contains(socket)
-        });
-        for socket in check.closed {
-            if !kept.iter().any(|(_, kept)| *kept == socket) {
-                kept.push((now, socket));
+        // Open at the last check and gone now: the probe will not report it again.
+        let mut closed = check.closed;
+        for s in &self.runtime.apps {
+            if !check.open.contains(s) && !closed.contains(s) && !kept.iter().any(|(_, k)| k == s) {
+                closed.push(s.clone());
             }
         }
+        // A flow still sending is reported again at the next check: keep it once, as of now.
+        kept.retain(|(seen, socket)| {
+            now.duration_since(*seen) < constants::APPS_KEEP_CLOSED && !closed.contains(socket)
+        });
+        kept.extend(closed.into_iter().map(|socket| (now, socket)));
         let mut sockets = check.open;
         sockets.extend(kept.iter().map(|(_, socket)| socket.clone()));
         self.runtime.apps_stopped = check.stopped;

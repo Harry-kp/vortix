@@ -74,8 +74,10 @@ programs per minute is the usual sign of a new per-check subprocess. Rules that 
   asks for every remote's route in one `ip -batch` (`Routes::route_interfaces_for`); one `ip route
   get` per remote once quadrupled the programs run.
 - **The eBPF probe runs inside other programs' system calls.** Its UDP hook runs on every datagram
-  the machine sends, so it does only reads before its once-a-second check, and the drop counter is
-  attached only while the kill switch blocks. The probe is loaded only while a tunnel is up.
+  the machine sends, so it does only reads before its once-a-second check per program and
+  destination. The drop counter runs on every freed packet, so it is attached only while the kill
+  switch blocks, from the next app check on: a block-on-drop block's first seconds are not counted.
+  The probe is loaded only while a tunnel is up.
   `sudo sysctl kernel.bpf_stats_enabled=1` then `sudo bpftool prog show` gives each program's
   calls and time; it measured 140 ns per UDP send and 150 ns per TCP state change.
 - **Loading the probe parses the kernel's type data** (aya, several MB) even though the probe uses
