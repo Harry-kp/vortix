@@ -4,6 +4,54 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-04
+
+### Bug Fixes
+
+- NetBird polish: plain missing-tool message, idle peers shown as idle
+- Treat a DHCP-only primary service as a valid DNS baseline
+- Verify DNS key absence before recording an empty baseline
+- Prove a DNS key is missing before treating it as absent
+- Roll back a connect whose network settings fail ([#448](https://github.com/Harry-kp/vortix/pull/448))
+- QA sweep: kill switch, DNS, profile security, CLI and TUI fixes
+- Apps forgets old verdicts when the kill switch starts blocking, and leaves Vortix out
+- On Linux, an app leaks only when the kernel sends it outside the tunnel
+- Review of the Linux leak rule: advice, telemetry on a kill switch change, ss errors
+- DNS in use names the tunnel's resolver when it takes every name
+- A long app name no longer pushes the Apps columns out of line
+- A long interface name no longer pushes the Apps columns out of line
+- Apps no longer says "No app is connected anywhere" right after a change
+- Review: a leak in the first check after a change is shown at once
+- A kill switch change re-checks apps only, not the public address or quality
+
+### Documentation
+
+- Tagline says VPN TUI, every copy at once ([#441](https://github.com/Harry-kp/vortix/pull/441))
+- Tagline says kill switch, the term people search for ([#446](https://github.com/Harry-kp/vortix/pull/446))
+- Add GIGAZINE review and awesome-netbird to Featured in ([#451](https://github.com/Harry-kp/vortix/pull/451))
+- Per-app demo GIF and its tape; NetBird and per-app GIFs in the README
+
+### Features
+
+- See which apps skip your VPN, in the dashboard and vortix audit ([#453](https://github.com/Harry-kp/vortix/pull/453))
+
+### Performance
+
+- The per-app view costs about what the dashboard did before it ([#459](https://github.com/Harry-kp/vortix/pull/459))
+- Give back the memory the eBPF probe load used
+
+### Refactor
+
+- One table of VPN tools, one missing check in check_dependencies
+- Keep a DHCP-only DNS baseline as Option
+
+### Testing
+
+- Retry the copied binary while another test's fork still holds it
+- App checks in tests use the apps epoch
+
+
+
 ## [0.6.0] - 2026-11-02
 
 ### Highlights
