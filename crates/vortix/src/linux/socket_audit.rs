@@ -48,9 +48,50 @@ impl ProcSocketAudit {
                 out.push(snap);
             }
         }
+        let bound = bound_devices();
+        for socket in &mut out {
+            socket.interface = bound
+                .iter()
+                .find(|(local, remote, _)| *local == socket.local && Some(*remote) == socket.remote)
+                .map(|(_, _, device)| device.clone());
+        }
         out.sort_by_key(|s| s.pid);
         Ok(out)
     }
+}
+
+/// Connected sockets bound to a device, by local and remote address: `/proc/net`
+/// does not say, and a socket bound to Wi-Fi leaves a tunnel its route goes to.
+fn bound_devices() -> Vec<(SocketAddr, SocketAddr, String)> {
+    // xtask:allow-shell-regression: `ss` (iproute2, beside `ip`) reads each socket's device over sock_diag.
+    let spec = crate::process::CommandSpec::oneshot("ss", vec!["-Htuan".into()])
+        .output_limit(4 * 1024 * 1024);
+    match crate::process::run(spec) {
+        Ok(output) if output.success() => output
+            .stdout_lossy()
+            .lines()
+            .filter_map(bound_device)
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// `udp ESTAB 0 0 192.168.1.5%wlp3s0:68 192.168.1.1:67` → its addresses and device.
+fn bound_device(line: &str) -> Option<(SocketAddr, SocketAddr, String)> {
+    let mut words = line.split_whitespace().skip(4);
+    let (local, remote) = (words.next()?, words.next()?);
+    let (host, port) = local.rsplit_once(':')?;
+    let (ip, device) = host.split_once('%')?;
+    let ip: IpAddr = ip
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .parse()
+        .ok()?;
+    Some((
+        SocketAddr::new(ip, port.parse().ok()?),
+        remote.parse().ok()?,
+        device.to_string(),
+    ))
 }
 
 /// Parse one `/proc/net/{tcp,udp}{,6}` body. Public for tests; the
@@ -202,6 +243,32 @@ fn read_comm(pid_dir: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_device_bound_socket_reads_with_its_device() {
+        assert_eq!(
+            bound_device("udp ESTAB 0 0 192.168.1.5%wlp3s0:68 192.168.1.1:67"),
+            Some((
+                "192.168.1.5:68".parse().unwrap(),
+                "192.168.1.1:67".parse().unwrap(),
+                "wlp3s0".into()
+            ))
+        );
+        assert_eq!(
+            bound_device("tcp ESTAB 0 0 [2401:db8::5]%wlp3s0:41000 [2606:4700::1]:443")
+                .map(|(local, _, device)| (local, device)),
+            Some(("[2401:db8::5]:41000".parse().unwrap(), "wlp3s0".into()))
+        );
+        // Not bound, or not connected: nothing to go by.
+        assert_eq!(
+            bound_device("tcp ESTAB 0 0 192.168.1.5:41000 1.1.1.1:443"),
+            None
+        );
+        assert_eq!(
+            bound_device("udp UNCONN 0 0 0.0.0.0%virbr0:67 0.0.0.0:*"),
+            None
+        );
+    }
 
     fn empty_owners() -> HashMap<u64, (u32, String)> {
         HashMap::new()

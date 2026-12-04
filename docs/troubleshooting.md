@@ -225,8 +225,8 @@ It touches only Vortix's own rules. On Linux it also removes iptables chains lef
 0.4.x. The kill switch needs `nft` on Linux.
 
 **"App leak detected — … sends outside the VPN".** That app has connections that skip the
-tunnel: usually ones it opened before the tunnel came up, or IPv6 traffic next to a tunnel that
-carries only IPv4. Restart the app so it reconnects through the tunnel, or set the kill switch to
+tunnel: on macOS usually ones it opened before the tunnel came up; an app bound to the Wi-Fi or
+Ethernet device; or IPv6 traffic next to a tunnel that carries only IPv4. Restart the app so it reconnects through the tunnel, or set the kill switch to
 `vpn-only` to block that traffic. Flip Throughput (`f`) or run `sudo vortix audit` to see each
 connection.
 

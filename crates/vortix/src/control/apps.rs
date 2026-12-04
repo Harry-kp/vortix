@@ -1,10 +1,10 @@
 //! Which tunnel each app's connections use, and which ones skip it.
 //!
-//! An open connection keeps sending from its local address, so the interface
-//! that owns that address carries it, whatever the routing table says now
-//! (macOS keeps a connection opened before the tunnel on Wi-Fi). The route to
-//! the remote says where the traffic is meant to go; the two disagreeing is a
-//! leak, unless the kill switch drops it.
+//! A connection goes out of the device it is bound to; on macOS, also of the
+//! interface that owns its local address, whatever the routing table says now
+//! (it keeps a connection opened before the tunnel on Wi-Fi); otherwise where
+//! the route sends it. The route to the remote says where the traffic is meant
+//! to go; the two disagreeing is a leak, unless the kill switch drops it.
 
 use std::net::{IpAddr, SocketAddr};
 
@@ -105,7 +105,11 @@ pub fn classify(sockets: &mut [SocketSnapshot], host: &Host) {
                 .map(|observed| observed.interface().map(str::to_string)),
         )
         .collect();
-    let addresses = crate::platform::interface_addresses();
+    let addresses = if crate::platform::SOURCE_PICKS_INTERFACE {
+        crate::platform::interface_addresses()
+    } else {
+        Vec::new()
+    };
     let listeners: Vec<(SocketProtocol, SocketAddr)> = sockets
         .iter()
         .filter(|s| s.remote.is_none() && is_tcp(s.protocol))
@@ -165,7 +169,7 @@ fn classify_one(
     addresses: &[(String, IpAddr)],
 ) {
     let local = socket.local.ip().to_canonical();
-    // The address it sends from, else the device it is bound to, else the route.
+    // The address it sends from (macOS), else the device it is bound to, else the route.
     socket.interface = addresses
         .iter()
         .find(|(_, ip)| *ip == local)
@@ -313,6 +317,51 @@ mod tests {
             judged(&vpn_only, 1, WIFI, "192.168.1.20", "en0", false).1,
             Some(Direct)
         );
+    }
+
+    /// Linux routes by destination: a connection from the Wi-Fi address (opened
+    /// before the tunnel came up) is sent into the tunnel, where it fails.
+    /// Only a socket bound to the Wi-Fi device leaves it.
+    #[test]
+    fn on_linux_the_route_or_the_bound_device_decides() {
+        // `classify` gives Linux no addresses to go by.
+        let linux = host(true, false);
+        let mut from_wifi = SocketSnapshot {
+            pid: 1,
+            command: "app".into(),
+            local: SocketAddr::new(WIFI.parse().unwrap(), 5000),
+            remote: None,
+            protocol: SocketProtocol::Tcp,
+            interface: None,
+            status: None,
+        };
+        classify_one(
+            &mut from_wifi,
+            "1.1.1.1".parse().unwrap(),
+            Some("utun4"),
+            false,
+            &linux,
+            &[],
+        );
+        assert_eq!(from_wifi.status, Some(SocketStatus::InTunnel));
+        let mut bound = SocketSnapshot {
+            pid: 1,
+            command: "app".into(),
+            local: SocketAddr::new(WIFI.parse().unwrap(), 5000),
+            remote: None,
+            protocol: SocketProtocol::Tcp,
+            interface: Some("en0".into()),
+            status: None,
+        };
+        classify_one(
+            &mut bound,
+            "1.1.1.1".parse().unwrap(),
+            Some("utun4"),
+            false,
+            &linux,
+            &[],
+        );
+        assert_eq!(bound.status, Some(SocketStatus::Leak));
     }
 
     #[test]

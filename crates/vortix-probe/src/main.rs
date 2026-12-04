@@ -167,8 +167,9 @@ fn report(ctx: &TracePointContext) -> Result<(), i64> {
             ifindex: 0,
             protocol: u32::from(IPPROTO_TCP),
         };
+        let sock = ctx.read_at::<u64>(8)?;
         let owner = Owner { pid, comm: event.comm };
-        SOCKS.insert(&ctx.read_at::<u64>(8)?, &owner, 0)?;
+        SOCKS.insert(&sock, &owner, 0)?;
         if family == AF_INET {
             event.saddr[..4].copy_from_slice(&ctx.read_at::<[u8; 4]>(32)?);
             event.daddr[..4].copy_from_slice(&ctx.read_at::<[u8; 4]>(36)?);
@@ -176,6 +177,9 @@ fn report(ctx: &TracePointContext) -> Result<(), i64> {
             event.saddr = ctx.read_at::<[u8; 16]>(40)?;
             event.daddr = ctx.read_at::<[u8; 16]>(56)?;
         }
+        // `skc_bound_dev_if`, at offset 20 of `struct sock` (its `sock_common`); the helper
+        // checks the read.
+        event.ifindex = bpf_probe_read_kernel((sock + 20) as *const u32)?;
         // A full buffer drops the event: the snapshot still sees connections that stay open.
         EVENTS.output(&event, 0).map_err(i64::from)
     }
