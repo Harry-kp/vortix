@@ -12,7 +12,7 @@ VPN terminal UI (TUI) for WireGuard and OpenVPN with multi-tunnel control, real-
 ![Vortix Demo](https://raw.githubusercontent.com/Harry-kp/vortix/main/assets/demo.gif)
 
 <details>
-<summary><strong>See multi-connection, leak detection, split-tunnel, and profile-management demos</strong></summary>
+<summary><strong>See multi-connection, leak detection, split-tunnel, profile-management, NetBird and per-app demos</strong></summary>
 
 <br>
 
@@ -35,6 +35,16 @@ VPN terminal UI (TUI) for WireGuard and OpenVPN with multi-tunnel control, real-
     <td align="center" width="50%" valign="top">
       <b>Profile management</b><br>
       <img src="https://raw.githubusercontent.com/Harry-kp/vortix/main/assets/profile-management.gif" alt="Vortix profile-management demo" />
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%" valign="top">
+      <b>NetBird</b><br>
+      <img src="https://raw.githubusercontent.com/Harry-kp/vortix/main/assets/netbird.gif" alt="Vortix NetBird demo" />
+    </td>
+    <td align="center" width="50%" valign="top">
+      <b>Apps that skip the VPN</b><br>
+      <img src="https://raw.githubusercontent.com/Harry-kp/vortix/main/assets/apps.gif" alt="Vortix per-app demo" />
     </td>
   </tr>
 </table>
