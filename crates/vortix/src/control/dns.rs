@@ -650,7 +650,7 @@ mod tests {
 
     #[test]
     fn policy_lock_serializes_writers() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = crate::config::owned_file::private_tempdir();
         let first = acquire_policy_lock(temp.path()).unwrap();
         let path = temp.path().to_path_buf();
         let (tx, rx) = std::sync::mpsc::channel();
@@ -706,13 +706,16 @@ mod tests {
 
     #[test]
     fn pinned_directory_survives_path_swap_without_touching_victim() {
-        use std::os::unix::fs::symlink;
+        use std::os::unix::fs::{symlink, DirBuilderExt as _};
 
-        let temp = tempfile::tempdir().unwrap();
+        let temp = crate::config::owned_file::private_tempdir();
         let config = temp.path().join("config");
         let pinned = temp.path().join("pinned");
         let victim = temp.path().join("victim");
-        std::fs::create_dir(&config).unwrap();
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&config)
+            .unwrap();
         std::fs::create_dir(&victim).unwrap();
 
         atomic_write_user_file_with_hook(&config, b"pinned state", || {
@@ -730,13 +733,16 @@ mod tests {
 
     #[test]
     fn policy_lock_uses_pinned_directory_after_path_swap() {
-        use std::os::unix::fs::symlink;
+        use std::os::unix::fs::{symlink, DirBuilderExt as _};
 
-        let temp = tempfile::tempdir().unwrap();
+        let temp = crate::config::owned_file::private_tempdir();
         let config = temp.path().join("config");
         let pinned = temp.path().join("pinned");
         let victim = temp.path().join("victim");
-        std::fs::create_dir(&config).unwrap();
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&config)
+            .unwrap();
         std::fs::create_dir(&victim).unwrap();
 
         let lock = acquire_policy_lock_with_hook(&config, || {
@@ -751,7 +757,7 @@ mod tests {
     }
     #[test]
     fn round_trip_is_atomic_and_owner_readable() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = crate::config::owned_file::private_tempdir();
         let coordinator = DnsPolicyCoordinator::default();
         save_policy(temp.path(), &coordinator).unwrap();
         let loaded = load_policy(temp.path()).unwrap();
@@ -770,7 +776,7 @@ mod tests {
     fn attacker_symlink_at_legacy_temp_name_is_never_followed() {
         use std::os::unix::fs::symlink;
 
-        let temp = tempfile::tempdir().unwrap();
+        let temp = crate::config::owned_file::private_tempdir();
         let victim = temp.path().join("victim");
         std::fs::write(&victim, b"do not overwrite").unwrap();
         let trap = temp.path().join("dns-policy.state.tmp");
@@ -784,7 +790,7 @@ mod tests {
 
     #[test]
     fn user_owned_state_cannot_restore_privileged_ownership_authority() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = crate::config::owned_file::private_tempdir();
         save_policy(temp.path(), &DnsPolicyCoordinator::default()).unwrap();
         let path = temp.path().join(DNS_POLICY_STATE_FILE);
         let mut state: serde_json::Value =
@@ -882,7 +888,7 @@ mod tests {
                 Ok(())
             }
         }
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::config::owned_file::private_tempdir();
         let primary = ProfileId::parse("c".repeat(ProfileId::HEX_LEN)).unwrap();
         let intents = [DnsTunnelIntent {
             profile_id: primary.clone(),

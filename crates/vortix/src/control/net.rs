@@ -386,7 +386,7 @@ mod tests {
     #[test]
     fn a_failed_route_removal_is_retried() {
         let (_config, _guard) = crate::config::set_temp_config_dir();
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::config::owned_file::private_tempdir();
         let (uid, _) = crate::platform::effective_user_group_ids();
         let store = Arc::new(
             TunnelOwnershipStore::new(dir.path().join("runtime"), uid, uid, "boot").unwrap(),

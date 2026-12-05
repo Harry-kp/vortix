@@ -1175,13 +1175,12 @@ mod tests {
 
     #[test]
     fn persist_theme_preserves_unrelated_config_and_comments() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::config::owned_file::private_tempdir();
         let config_path = dir.path().join(CONFIG_FILE);
-        std::fs::write(
+        crate::config::owned_file::write_private_test_file(
             &config_path,
             "# keep this comment\ntick_rate = 500\ntheme = \"synthwave\"\n",
-        )
-        .unwrap();
+        );
         persist_theme_choice(dir.path(), crate::ui::theme::ThemeChoice::Terminal).unwrap();
 
         let saved = std::fs::read_to_string(&config_path).unwrap();
@@ -1196,7 +1195,7 @@ mod tests {
 
     #[test]
     fn persist_theme_creates_a_minimal_config() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::config::owned_file::private_tempdir();
         persist_theme_choice(dir.path(), crate::ui::theme::ThemeChoice::Terminal).unwrap();
 
         assert_eq!(
@@ -1209,7 +1208,7 @@ mod tests {
     fn persist_theme_refuses_a_symlinked_config() {
         use std::os::unix::fs::symlink;
 
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::config::owned_file::private_tempdir();
         let outside = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(outside.path(), "theme = \"synthwave\"\n").unwrap();
         symlink(outside.path(), dir.path().join(CONFIG_FILE)).unwrap();
@@ -1225,10 +1224,10 @@ mod tests {
 
     #[test]
     fn persist_theme_leaves_invalid_config_unchanged() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::config::owned_file::private_tempdir();
         let config_path = dir.path().join(CONFIG_FILE);
         let malformed = b"theme = [not valid toml";
-        std::fs::write(&config_path, malformed).unwrap();
+        crate::config::owned_file::write_private_test_file(&config_path, malformed);
 
         let error =
             persist_theme_choice(dir.path(), crate::ui::theme::ThemeChoice::Terminal).unwrap_err();
@@ -1239,10 +1238,10 @@ mod tests {
 
     #[test]
     fn persist_theme_leaves_non_utf8_config_unchanged() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::config::owned_file::private_tempdir();
         let config_path = dir.path().join(CONFIG_FILE);
         let invalid_utf8 = [0xff, 0xfe, 0xfd];
-        std::fs::write(&config_path, invalid_utf8).unwrap();
+        crate::config::owned_file::write_private_test_file(&config_path, invalid_utf8);
 
         let error =
             persist_theme_choice(dir.path(), crate::ui::theme::ThemeChoice::Terminal).unwrap_err();
@@ -1253,13 +1252,13 @@ mod tests {
 
     #[test]
     fn persist_theme_refuses_to_publish_an_oversized_result() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::config::owned_file::private_tempdir();
         let config_path = dir.path().join(CONFIG_FILE);
         let framing = "note = \"\"\n";
         let payload_len = usize::try_from(MAX_CONFIG_BYTES).unwrap() - framing.len();
         let source = format!("note = \"{}\"\n", "a".repeat(payload_len));
         assert_eq!(source.len() as u64, MAX_CONFIG_BYTES);
-        std::fs::write(&config_path, &source).unwrap();
+        crate::config::owned_file::write_private_test_file(&config_path, &source);
 
         let error =
             persist_theme_choice(dir.path(), crate::ui::theme::ThemeChoice::Terminal).unwrap_err();
@@ -1287,7 +1286,7 @@ mod tests {
     fn persist_theme_refuses_writable_or_multiply_linked_config() {
         use std::os::unix::fs::PermissionsExt as _;
 
-        let writable_dir = tempfile::tempdir().unwrap();
+        let writable_dir = crate::config::owned_file::private_tempdir();
         let writable = writable_dir.path().join(CONFIG_FILE);
         std::fs::write(&writable, "theme = \"synthwave\"\n").unwrap();
         std::fs::set_permissions(&writable, std::fs::Permissions::from_mode(0o664)).unwrap();
@@ -1297,7 +1296,7 @@ mod tests {
                 .contains("safely read")
         );
 
-        let linked_dir = tempfile::tempdir().unwrap();
+        let linked_dir = crate::config::owned_file::private_tempdir();
         let linked = linked_dir.path().join(CONFIG_FILE);
         std::fs::write(&linked, "theme = \"synthwave\"\n").unwrap();
         std::fs::hard_link(&linked, linked_dir.path().join("config.backup")).unwrap();

@@ -804,6 +804,25 @@ pub fn create_private_dir_all(path: &std::path::Path) -> std::io::Result<()> {
         .create(path)
 }
 
+/// A temp dir private to the test user whatever the umask: a plain
+/// `tempdir()` is group-writable under umask 0002, which the checks above refuse.
+#[cfg(test)]
+pub(crate) fn private_tempdir() -> tempfile::TempDir {
+    use std::os::unix::fs::PermissionsExt as _;
+    tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap()
+}
+
+/// Write a file private to the test user whatever the umask.
+#[cfg(test)]
+pub(crate) fn write_private_test_file(path: &Path, contents: impl AsRef<[u8]>) {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::write(path, contents).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -871,7 +890,11 @@ mod tests {
     #[test]
     fn files_in_a_foreign_group_directory_belong_to_the_user_group() {
         use std::os::unix::fs::MetadataExt as _;
-        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir_in("/tmp")
+            .unwrap();
         write_user_file_atomic(dir.path(), "state", b"x").unwrap();
         let (directory, uid, _) = pin_user_dir(dir.path()).unwrap();
         let metadata = std::fs::metadata(dir.path().join("state")).unwrap();

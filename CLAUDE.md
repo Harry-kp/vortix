@@ -167,6 +167,9 @@ Test real behaviour and edge cases. No mocks beyond `process::MockRunner` (canne
 output), and no trait added only to make something mockable.
 
 - Engine behaviour: unit tests in `control/plan.rs` and `control/state.rs`.
+- A temp dir or file used as config or state: `owned_file::private_tempdir()` and
+  `write_private_test_file`. A plain `tempdir()` follows the umask, and under 0002 the
+  privacy checks refuse it.
 - Rendering: `App::new_test()`, seed tunnels with `App::set_tunnels_for_test`
   and `app::connection::test_view`, render into a `TestBackend`.
 - Integration tests live in `crates/vortix/tests/suite/` behind one `main.rs`.

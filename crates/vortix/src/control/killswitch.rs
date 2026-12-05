@@ -1168,7 +1168,7 @@ mod tests {
     fn atomic_write_does_not_follow_the_legacy_predictable_temp_symlink() {
         use std::os::unix::fs::symlink;
 
-        let directory = tempfile::tempdir().unwrap();
+        let directory = crate::config::owned_file::private_tempdir();
         let path = directory.path().join(constants::KILLSWITCH_STATE_FILE);
         let victim = directory.path().join("victim");
         fs::write(&victim, b"must survive").unwrap();
@@ -1186,7 +1186,7 @@ mod tests {
     /// `off`, until release clears it; older files read as holding none.
     #[test]
     fn enable_token_survives_saves_until_cleared() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = crate::config::owned_file::private_tempdir();
         let path = directory.path().join(constants::KILLSWITCH_STATE_FILE);
         let save = |fence| {
             save_state_at(
