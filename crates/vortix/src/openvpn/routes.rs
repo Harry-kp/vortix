@@ -39,18 +39,6 @@ pub enum OpenVpnChallengeKind {
     Remote,
 }
 
-/// Gateway semantics carried by one `OpenVPN` route directive.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum OpenVpnRouteGateway {
-    /// The gateway assigned by the VPN server (`default`/`vpn_gateway`).
-    VpnDefault,
-    /// The pre-tunnel system gateway (`net_gateway`).
-    NetGateway,
-    /// The resolved remote-server gateway (`remote_host`).
-    RemoteHost,
-    Address(IpAddr),
-}
-
 /// One explicit IPv4 `route-gateway` value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OpenVpnDefaultGateway {
@@ -145,7 +133,6 @@ pub enum OpenVpnRedirectFlag {
     Def1,
     BypassDhcp,
     BypassDns,
-    BlockLocal,
     Ipv6,
     DisableIpv4,
 }
@@ -180,46 +167,20 @@ impl OpenVpnRedirectGateway {
     }
 }
 
-/// One `route` directive.
+/// One `route` directive, through the VPN.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct OpenVpnRoute {
     destination: Cidr,
-    gateway: OpenVpnRouteGateway,
     metric: Option<u32>,
 }
 
 impl OpenVpnRoute {
-    pub fn new(
-        destination: Cidr,
-        gateway: Option<IpAddr>,
-        metric: Option<u32>,
-    ) -> Result<Self, OpenVpnRouteError> {
-        Self::with_gateway(
-            destination,
-            gateway.map_or(
-                OpenVpnRouteGateway::VpnDefault,
-                OpenVpnRouteGateway::Address,
-            ),
-            metric,
-        )
-    }
-
-    pub fn with_gateway(
-        destination: Cidr,
-        gateway: OpenVpnRouteGateway,
-        metric: Option<u32>,
-    ) -> Result<Self, OpenVpnRouteError> {
+    pub fn new(destination: Cidr, metric: Option<u32>) -> Result<Self, OpenVpnRouteError> {
         if !destination.is_valid() {
             return Err(OpenVpnRouteError::InvalidCidr);
         }
-        if matches!(gateway, OpenVpnRouteGateway::Address(address) if {
-            invalid_unicast_ip(&address) || address.is_ipv4() != destination.addr.is_ipv4()
-        }) {
-            return Err(OpenVpnRouteError::InvalidGateway);
-        }
         Ok(Self {
             destination,
-            gateway,
             metric,
         })
     }
@@ -227,11 +188,6 @@ impl OpenVpnRoute {
     #[must_use]
     pub const fn destination(self) -> Cidr {
         self.destination
-    }
-
-    #[must_use]
-    pub const fn gateway(self) -> OpenVpnRouteGateway {
-        self.gateway
     }
 
     #[must_use]
@@ -314,20 +270,14 @@ impl OpenVpnRouteEvidence {
         })
     }
 
-    /// Record the server address in use; required exactly when a route
-    /// depends on it (a default redirect or a `remote_host` gateway).
+    /// Record the server address in use; required exactly when a default
+    /// redirect depends on it.
     pub fn with_selected_remote(
         mut self,
         selected_remote: Option<IpAddr>,
     ) -> Result<Self, OpenVpnRouteError> {
         let requires_selected_remote = self.configured.redirect_gateway().is_some()
-            || self.pushed.redirect_gateway().is_some()
-            || self
-                .configured
-                .routes()
-                .iter()
-                .chain(self.pushed.routes())
-                .any(|route| route.gateway() == OpenVpnRouteGateway::RemoteHost);
+            || self.pushed.redirect_gateway().is_some();
         if requires_selected_remote != selected_remote.is_some()
             || selected_remote.as_ref().is_some_and(invalid_unicast_ip)
         {

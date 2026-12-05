@@ -5,8 +5,7 @@ use std::net::IpAddr;
 
 use crate::openvpn::routes::{
     OpenVpnDefaultGateways, OpenVpnRedirectFlag, OpenVpnRedirectGateway, OpenVpnRoute,
-    OpenVpnRouteDefaults, OpenVpnRouteEvidence, OpenVpnRouteGateway, OpenVpnRouteSetEvidence,
-    MAX_ROUTES,
+    OpenVpnRouteDefaults, OpenVpnRouteEvidence, OpenVpnRouteSetEvidence, MAX_ROUTES,
 };
 
 use super::parser::{
@@ -53,14 +52,12 @@ pub(crate) enum PushReplySelectionError {
     NewerIncompleteNegotiation,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub(crate) enum PushedRouteEvidenceError {
     #[error(transparent)]
     Selection(#[from] PushReplySelectionError),
-    #[error("OpenVPN PUSH_REPLY contained a malformed route")]
-    MalformedRoute,
-    #[error("OpenVPN PUSH_REPLY contained unsupported redirect-gateway flags")]
-    MalformedRedirect,
+    #[error("the server pushed `{0}`, which Vortix cannot apply")]
+    Refused(String),
     #[error("OpenVPN PUSH_REPLY contained a malformed route-gateway")]
     MalformedGateway,
     #[error("OpenVPN PUSH_REPLY has more routes than Vortix accepts")]
@@ -77,8 +74,6 @@ pub(crate) enum SelectedRemoteEvidenceError {
 
 #[derive(Debug, Error)]
 pub(crate) enum OpenVpnRouteEvidenceError {
-    #[error("OpenVPN negotiation contains route semantics Vortix cannot safely own")]
-    UnsupportedRouteSemantics,
     #[error(transparent)]
     Pushed(#[from] PushedRouteEvidenceError),
     #[error(transparent)]
@@ -96,9 +91,6 @@ pub(crate) fn openvpn_route_evidence(
     log: &str,
     log_truncated: bool,
 ) -> Result<OpenVpnRouteEvidence, OpenVpnRouteEvidenceError> {
-    if parsed.unsupported_route_semantics {
-        return Err(OpenVpnRouteEvidenceError::UnsupportedRouteSemantics);
-    }
     let configured = parsed
         .routes
         .iter()
@@ -113,39 +105,8 @@ pub(crate) fn openvpn_route_evidence(
         .iter()
         .map(canonical_openvpn_route)
         .collect::<Result<Vec<_>, _>>()?;
-    // `bypass-dhcp` needs nothing: the connected LAN route never moves into
-    // the tunnel. `bypass-dns` is Windows-only in OpenVPN itself.
-    let supported_redirect = |redirect: &OpenVpnRedirectGateway| {
-        redirect.flags().iter().all(|flag| {
-            matches!(
-                flag,
-                OpenVpnRedirectFlag::Def1
-                    | OpenVpnRedirectFlag::Local
-                    | OpenVpnRedirectFlag::AutoLocal
-                    | OpenVpnRedirectFlag::BypassDhcp
-                    | OpenVpnRedirectFlag::BypassDns
-                    | OpenVpnRedirectFlag::Ipv6
-                    | OpenVpnRedirectFlag::DisableIpv4
-            )
-        })
-    };
-    if configured
-        .iter()
-        .chain(&pushed_routes)
-        .any(|route| route.gateway() != OpenVpnRouteGateway::VpnDefault)
-        || [parsed.redirect_gateway.as_ref(), pushed.redirect_gateway()]
-            .into_iter()
-            .flatten()
-            .any(|redirect| !supported_redirect(redirect))
-    {
-        return Err(OpenVpnRouteEvidenceError::UnsupportedRouteSemantics);
-    }
-    let selected_remote_required = parsed.redirect_gateway.is_some()
-        || pushed.redirect_gateway().is_some()
-        || configured
-            .iter()
-            .chain(&pushed_routes)
-            .any(|route| route.gateway() == OpenVpnRouteGateway::RemoteHost);
+    let selected_remote_required =
+        parsed.redirect_gateway.is_some() || pushed.redirect_gateway().is_some();
     let selected_remote = if selected_remote_required {
         Some(selected_remote_address(log)?.ok_or(OpenVpnRouteEvidenceError::Invalid)?)
     } else {
@@ -170,15 +131,14 @@ pub(crate) fn openvpn_route_evidence(
 }
 
 fn canonical_openvpn_route(route: &OvpnRoute) -> Result<OpenVpnRoute, OpenVpnRouteEvidenceError> {
-    OpenVpnRoute::with_gateway(route.destination, route.gateway, route.metric)
+    OpenVpnRoute::new(route.destination, route.metric)
         .map_err(|_| OpenVpnRouteEvidenceError::Invalid)
 }
 
 /// Parse route intent from only the latest completed `OpenVPN` negotiation.
 ///
 /// An incomplete newer negotiation invalidates the older evidence rather than
-/// being misreported as current. Physical gateway roles are preserved and
-/// resolved only at the authenticated OS-effect boundary.
+/// being misreported as current.
 pub(crate) fn pushed_route_evidence(
     parsed: &OvpnParsedProfile,
     log: &str,
@@ -205,8 +165,9 @@ pub(crate) fn pushed_route_evidence(
         let Some(directive) = tokens.next() else {
             continue;
         };
+        let refused = || PushedRouteEvidenceError::Refused(option.to_string());
         if directive == "route" || directive == "route-ipv6" {
-            let route = parse_route(&mut tokens).ok_or(PushedRouteEvidenceError::MalformedRoute)?;
+            let route = parse_route(&mut tokens).ok_or_else(refused)?;
             if seen_routes.insert(route.clone()) {
                 routes.push(route);
             }
@@ -214,37 +175,28 @@ pub(crate) fn pushed_route_evidence(
                 return Err(PushedRouteEvidenceError::CollectionLimit);
             }
         } else if directive == "redirect-gateway" {
-            let parsed = parse_redirect_gateway(&mut tokens)
-                .ok_or(PushedRouteEvidenceError::MalformedRedirect)?;
+            let parsed = parse_redirect_gateway(&mut tokens).ok_or_else(refused)?;
             redirect_gateway = Some(merge_redirect_gateways(redirect_gateway.as_ref(), &parsed));
         } else if directive == "redirect-gateway-ipv6" {
             if tokens.next().is_some() {
-                return Err(PushedRouteEvidenceError::MalformedRedirect);
+                return Err(refused());
             }
             let ipv6_only = OpenVpnRedirectGateway::new(vec![
                 OpenVpnRedirectFlag::Ipv6,
                 OpenVpnRedirectFlag::DisableIpv4,
             ])
-            .map_err(|_| PushedRouteEvidenceError::MalformedRedirect)?;
+            .map_err(|_| refused())?;
             redirect_gateway = Some(merge_redirect_gateways(
                 redirect_gateway.as_ref(),
                 &ipv6_only,
             ));
         } else if directive == "route-gateway" {
-            ipv4_gateway = Some(
-                parse_ipv4_default_gateway(&mut tokens)
-                    .ok_or(PushedRouteEvidenceError::MalformedGateway)?,
-            );
+            ipv4_gateway = Some(parse_ipv4_default_gateway(&mut tokens).ok_or_else(refused)?);
         } else if directive == "route-ipv6-gateway" {
-            ipv6_gateway = Some(
-                parse_ipv6_default_gateway(&mut tokens)
-                    .ok_or(PushedRouteEvidenceError::MalformedGateway)?,
-            );
+            ipv6_gateway = Some(parse_ipv6_default_gateway(&mut tokens).ok_or_else(refused)?);
         } else if directive == "route-metric" {
-            default_route_metric = Some(
-                parse_default_route_metric(&mut tokens)
-                    .ok_or(PushedRouteEvidenceError::MalformedRoute)?,
-            );
+            default_route_metric =
+                Some(parse_default_route_metric(&mut tokens).ok_or_else(refused)?);
         }
     }
 
@@ -403,7 +355,7 @@ mod tests {
         openvpn_route_evidence, pushed_route_evidence, selected_remote_address,
         PushReplySelectionError, PushedRouteEvidenceError, SelectedRemoteEvidenceError,
     };
-    use crate::openvpn::routes::{OpenVpnDefaultGateway, OpenVpnRedirectFlag, OpenVpnRouteGateway};
+    use crate::openvpn::routes::{OpenVpnDefaultGateway, OpenVpnRedirectFlag};
 
     #[test]
     fn standard_runtime_evidence_preserves_server_pushed_default_route() {
@@ -442,17 +394,19 @@ mod tests {
         )
         .unwrap_err();
 
-        assert!(matches!(
-            error,
-            super::OpenVpnRouteEvidenceError::UnsupportedRouteSemantics
-        ));
+        assert!(
+            error
+                .to_string()
+                .contains("route 192.0.2.0 255.255.255.0 net_gateway"),
+            "{error}"
+        );
     }
 
     #[test]
     fn completed_push_reply_preserves_routes_gateways_metrics_and_redirects() {
         let evidence = pushed_route_evidence(
             &OvpnParsedProfile::default(),
-            "PUSH: Received control message: 'PUSH_REPLY,route 10.20.0.0 255.255.0.0 vpn_gateway 7,route-ipv6 2001:db8:42::/48 2001:db8::1 9,redirect-gateway def1,redirect-gateway-ipv6'\nInitialization Sequence Completed\n",
+            "PUSH: Received control message: 'PUSH_REPLY,route 10.20.0.0 255.255.0.0 vpn_gateway 7,route-ipv6 2001:db8:42::/48 vpn_gateway 9,redirect-gateway def1,redirect-gateway-ipv6'\nInitialization Sequence Completed\n",
         )
         .unwrap();
 
@@ -462,15 +416,7 @@ mod tests {
         assert!(redirect.flags().contains(&OpenVpnRedirectFlag::Def1));
         assert_eq!(evidence.routes().len(), 2);
         assert_eq!(evidence.routes()[0].destination.prefix_len, 16);
-        assert_eq!(
-            evidence.routes()[0].gateway,
-            OpenVpnRouteGateway::VpnDefault
-        );
         assert_eq!(evidence.routes()[0].metric, Some(7));
-        assert_eq!(
-            evidence.routes()[1].gateway,
-            OpenVpnRouteGateway::Address("2001:db8::1".parse().unwrap())
-        );
         assert_eq!(evidence.routes()[1].metric, Some(9));
     }
 
@@ -496,7 +442,7 @@ mod tests {
                 &OvpnParsedProfile::default(),
                 "PUSH: Received control message: 'PUSH_REPLY,route-gateway vpn.example.test\nInitialization Sequence Completed\n"
             ),
-            Err(PushedRouteEvidenceError::MalformedGateway)
+            Err(PushedRouteEvidenceError::Refused(directive)) if directive == "route-gateway vpn.example.test"
         ));
     }
 
@@ -535,14 +481,13 @@ mod tests {
                 PushReplySelectionError::NewerIncompleteNegotiation
             )
         );
-        let physical = pushed_route_evidence(
-            &OvpnParsedProfile::default(),
-            "PUSH: Received control message: 'PUSH_REPLY,route 10.0.0.0 255.0.0.0 net_gateway\nInitialization Sequence Completed\n",
-        )
-        .unwrap();
         assert_eq!(
-            physical.routes()[0].gateway,
-            OpenVpnRouteGateway::NetGateway
+            pushed_route_evidence(
+                &OvpnParsedProfile::default(),
+                "PUSH: Received control message: 'PUSH_REPLY,route 10.0.0.0 255.0.0.0 net_gateway\nInitialization Sequence Completed\n",
+            )
+            .unwrap_err(),
+            PushedRouteEvidenceError::Refused("route 10.0.0.0 255.0.0.0 net_gateway".into())
         );
     }
 

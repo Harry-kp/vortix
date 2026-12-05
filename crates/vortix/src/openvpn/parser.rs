@@ -5,11 +5,10 @@
 use std::collections::BTreeSet;
 use std::net::{IpAddr, Ipv6Addr};
 use std::path::PathBuf;
-use std::str::FromStr;
 
 use crate::openvpn::routes::{
     OpenVpnDefaultGateway, OpenVpnDefaultGateways, OpenVpnRedirectFlag, OpenVpnRedirectGateway,
-    OpenVpnRouteDefaults, OpenVpnRouteGateway,
+    OpenVpnRouteDefaults,
 };
 
 use tracing::warn;
@@ -30,7 +29,6 @@ pub struct RemoteSpec {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct OvpnRoute {
     pub destination: Cidr,
-    pub gateway: OpenVpnRouteGateway,
     pub metric: Option<u32>,
 }
 
@@ -61,8 +59,6 @@ pub struct OvpnParsedProfile {
     pub redirect_gateway: Option<OpenVpnRedirectGateway>,
     /// Exact configured `route-gateway` and `route-ipv6-gateway` directives.
     pub route_defaults: OpenVpnRouteDefaults,
-    /// Whether a route-related directive could not be represented exactly.
-    pub unsupported_route_semantics: bool,
     /// Explicit `route` and `route-ipv6` directives.
     pub routes: Vec<OvpnRoute>,
     /// Resolver addresses requested with `dhcp-option DNS`.
@@ -217,7 +213,7 @@ pub fn parse_ovpn_conf(text: &str) -> Result<OvpnParsedProfile, ParseError> {
             | "route-ipv6-gateway"
             | "route-metric"
             | "route"
-            | "route-ipv6" => apply_route_directive(&mut profile, &directive, &mut tokens, line),
+            | "route-ipv6" => apply_route_directive(&mut profile, &directive, &mut tokens, line)?,
             "dhcp-option" | "dns" => match dns_setting(&directive, tokens) {
                 Ok(Some(DnsSetting::Servers(servers))) => profile.dns_servers.extend(servers),
                 Ok(Some(DnsSetting::Domains(domains))) => {
@@ -301,29 +297,39 @@ fn parse_pull_filter(arguments: &[String]) -> Result<(bool, String), ParseError>
     }
 }
 
+fn refuse(line: &str, instead: &str) -> ParseError {
+    ParseError::Unsupported(format!("`{line}` is not supported: {instead}"))
+}
+
 fn apply_route_directive<'a, I>(
     profile: &mut OvpnParsedProfile,
     directive: &str,
     tokens: &mut I,
     line: &str,
-) where
+) -> Result<(), ParseError>
+where
     I: Iterator<Item = &'a str>,
 {
     match directive {
         "redirect-gateway" => {
-            if let Some(parsed) = parse_redirect_gateway(tokens) {
-                profile.redirect_gateway = Some(merge_redirect_gateways(
-                    profile.redirect_gateway.as_ref(),
-                    &parsed,
-                ));
-            } else {
-                profile.unsupported_route_semantics = true;
-            }
+            let parsed = parse_redirect_gateway(tokens).ok_or_else(|| {
+                refuse(
+                    line,
+                    "Vortix applies `redirect-gateway` with def1, local, autolocal, \
+                         bypass-dhcp, bypass-dns, ipv6 and !ipv4.",
+                )
+            })?;
+            profile.redirect_gateway = Some(merge_redirect_gateways(
+                profile.redirect_gateway.as_ref(),
+                &parsed,
+            ));
         }
         "redirect-gateway-ipv6" => {
             if tokens.next().is_some() {
-                profile.unsupported_route_semantics = true;
-                return;
+                return Err(refuse(
+                    line,
+                    "write `redirect-gateway-ipv6` with no arguments.",
+                ));
             }
             let parsed = OpenVpnRedirectGateway::new(vec![
                 OpenVpnRedirectFlag::Ipv6,
@@ -335,46 +341,49 @@ fn apply_route_directive<'a, I>(
                 &parsed,
             ));
         }
-        "redirect-private" => profile.unsupported_route_semantics = true,
+        "redirect-private" => {
+            return Err(refuse(
+                line,
+                "remove it and add a `route` line for each network that should use the VPN.",
+            ));
+        }
         "route-gateway" => {
-            let Some(gateway) = parse_ipv4_default_gateway(tokens) else {
-                profile.unsupported_route_semantics = true;
-                return;
-            };
+            let gateway = parse_ipv4_default_gateway(tokens)
+                .ok_or_else(|| refuse(line, "it needs one IPv4 address."))?;
             let current = profile.route_defaults;
             let gateways = OpenVpnDefaultGateways::new(Some(gateway), current.gateways().ipv6())
                 .expect("reviewed IPv4 gateway is valid");
             profile.route_defaults = OpenVpnRouteDefaults::new(gateways, current.metric());
         }
         "route-ipv6-gateway" => {
-            let Some(gateway) = parse_ipv6_default_gateway(tokens) else {
-                profile.unsupported_route_semantics = true;
-                return;
-            };
+            let gateway = parse_ipv6_default_gateway(tokens)
+                .ok_or_else(|| refuse(line, "it needs one IPv6 address."))?;
             let current = profile.route_defaults;
             let gateways = OpenVpnDefaultGateways::new(current.gateways().ipv4(), Some(gateway))
                 .expect("reviewed IPv6 gateway is valid");
             profile.route_defaults = OpenVpnRouteDefaults::new(gateways, current.metric());
         }
         "route-metric" => {
-            let Some(metric) = parse_default_route_metric(tokens) else {
-                profile.unsupported_route_semantics = true;
-                return;
-            };
+            let metric = parse_default_route_metric(tokens)
+                .ok_or_else(|| refuse(line, "it needs one number."))?;
             profile.route_defaults =
                 OpenVpnRouteDefaults::new(profile.route_defaults.gateways(), Some(metric));
         }
-        "route" | "route-ipv6" => match parse_route(tokens) {
-            Some(route) if route.destination.addr.is_ipv6() == (directive == "route-ipv6") => {
-                profile.routes.push(route);
-            }
-            _ => {
-                profile.unsupported_route_semantics = true;
-                warn!(line = %line, "ovpn: malformed route directive — skipping");
-            }
-        },
+        "route" | "route-ipv6" => {
+            let route = parse_route(tokens)
+                .filter(|route| route.destination.addr.is_ipv6() == (directive == "route-ipv6"))
+                .ok_or_else(|| {
+                    refuse(
+                        line,
+                        "write `route NETWORK NETMASK` or `route-ipv6 NETWORK/PREFIX`, with no \
+                         gateway other than `vpn_gateway`: Vortix sends routes only through the VPN.",
+                    )
+                })?;
+            profile.routes.push(route);
+        }
         _ => unreachable!("caller filters route directives"),
     }
+    Ok(())
 }
 
 pub(super) fn parse_ipv4_default_gateway<'a, I>(tokens: &mut I) -> Option<OpenVpnDefaultGateway>
@@ -644,19 +653,12 @@ where
         (Cidr::parse_netmask_v4(dest_tok, mask)?, tokens.next())
     };
 
-    // Preserve OpenVPN gateway roles until the helper can resolve them at the
-    // authenticated OS-effect boundary.
-    let gateway = match gateway_tok {
-        Some(tok)
-            if tok.eq_ignore_ascii_case("default") || tok.eq_ignore_ascii_case("vpn_gateway") =>
-        {
-            OpenVpnRouteGateway::VpnDefault
-        }
-        Some(tok) if tok.eq_ignore_ascii_case("net_gateway") => OpenVpnRouteGateway::NetGateway,
-        Some(tok) if tok.eq_ignore_ascii_case("remote_host") => OpenVpnRouteGateway::RemoteHost,
-        Some(tok) => OpenVpnRouteGateway::Address(IpAddr::from_str(tok).ok()?),
-        None => OpenVpnRouteGateway::VpnDefault,
-    };
+    // Only the VPN's own gateway: Vortix never routes around the tunnel.
+    if gateway_tok.is_some_and(|tok| {
+        !tok.eq_ignore_ascii_case("default") && !tok.eq_ignore_ascii_case("vpn_gateway")
+    }) {
+        return None;
+    }
 
     let metric = match tokens.next() {
         Some(metric) => Some(metric.parse::<u32>().ok()?),
@@ -668,11 +670,13 @@ where
 
     Some(OvpnRoute {
         destination,
-        gateway,
         metric,
     })
 }
 
+/// Only flags Vortix can apply; `block-local` and unknown flags give `None`.
+/// `bypass-dhcp` needs nothing: the connected LAN route never moves into the
+/// tunnel. `bypass-dns` is Windows-only in `OpenVPN` itself.
 pub(super) fn parse_redirect_gateway<'a, I>(tokens: &mut I) -> Option<OpenVpnRedirectGateway>
 where
     I: Iterator<Item = &'a str>,
@@ -684,7 +688,6 @@ where
             "def1" => Some(OpenVpnRedirectFlag::Def1),
             "bypass-dhcp" => Some(OpenVpnRedirectFlag::BypassDhcp),
             "bypass-dns" => Some(OpenVpnRedirectFlag::BypassDns),
-            "block-local" => Some(OpenVpnRedirectFlag::BlockLocal),
             "ipv6" => Some(OpenVpnRedirectFlag::Ipv6),
             "!ipv4" => Some(OpenVpnRedirectFlag::DisableIpv4),
             _ => None,
@@ -906,12 +909,17 @@ mod tests {
     }
 
     #[test]
-    fn redirect_private_is_not_a_default_route_and_ipv6_is_distinct() {
-        let p = parse_ovpn_conf("redirect-private def1\nredirect-gateway-ipv6\n").unwrap();
-        let redirect = p.redirect_gateway.unwrap();
+    fn redirect_private_is_refused_and_ipv6_is_distinct() {
+        let error = parse_ovpn_conf("redirect-private def1\n")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("`redirect-private def1`"), "{error}");
+        let redirect = parse_ovpn_conf("redirect-gateway-ipv6\n")
+            .unwrap()
+            .redirect_gateway
+            .unwrap();
         assert!(!redirect.ipv4());
         assert!(redirect.ipv6());
-        assert!(p.unsupported_route_semantics);
     }
 
     #[test]
@@ -963,35 +971,34 @@ mod tests {
     }
 
     #[test]
-    fn malformed_route_is_skipped_rest_preserved() {
+    fn a_malformed_route_is_refused_by_its_line() {
         let text = "client\nroute\nroute 10.0.0.0/8\nremote vpn.example.com 1194 udp\n";
-        let p = parse_ovpn_conf(text).unwrap();
-        assert_eq!(p.routes.len(), 1);
-        assert!(p.unsupported_route_semantics);
-        assert_eq!(p.routes[0].destination.prefix_len, 8);
-        assert_eq!(p.remotes.len(), 1);
+        let error = parse_ovpn_conf(text).unwrap_err().to_string();
+        assert!(error.contains("`route` is not supported"), "{error}");
     }
 
     #[test]
     fn route_with_gateway_and_metric() {
-        let text = "route 10.0.0.0/8 192.168.1.1 100\n";
+        let text = "route 10.0.0.0/8 vpn_gateway 100\n";
         let p = parse_ovpn_conf(text).unwrap();
         assert_eq!(p.routes.len(), 1);
-        assert_eq!(
-            p.routes[0].gateway,
-            OpenVpnRouteGateway::Address(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 1)))
-        );
         assert_eq!(p.routes[0].metric, Some(100));
     }
 
     #[test]
-    fn route_gateway_roles_are_preserved() {
-        let text = "route 10.0.0.0 255.0.0.0 default\nroute 192.0.2.0 255.255.255.0 net_gateway\nroute 198.51.100.0 255.255.255.0 remote_host\n";
-        let p = parse_ovpn_conf(text).unwrap();
-        assert_eq!(p.routes.len(), 3);
-        assert_eq!(p.routes[0].gateway, OpenVpnRouteGateway::VpnDefault);
-        assert_eq!(p.routes[1].gateway, OpenVpnRouteGateway::NetGateway);
-        assert_eq!(p.routes[2].gateway, OpenVpnRouteGateway::RemoteHost);
+    fn only_routes_through_the_vpn_are_accepted() {
+        let p = parse_ovpn_conf("route 10.0.0.0 255.0.0.0 default\n").unwrap();
+        assert_eq!(p.routes.len(), 1);
+        for line in [
+            "route 192.0.2.0 255.255.255.0 net_gateway",
+            "route 198.51.100.0 255.255.255.0 remote_host",
+            "route 10.0.0.0/8 192.168.1.1",
+        ] {
+            let error = parse_ovpn_conf(&format!("{line}\n"))
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(line), "{error}");
+        }
     }
 
     #[test]
@@ -1023,20 +1030,17 @@ mod tests {
             "route-ipv6-gateway 10.8.0.1\n",
             "route-metric invalid\n",
         ] {
-            assert!(
-                parse_ovpn_conf(malformed)
-                    .unwrap()
-                    .unsupported_route_semantics,
-                "{malformed:?} must fail closed"
-            );
+            let error = parse_ovpn_conf(malformed).unwrap_err().to_string();
+            assert!(error.contains(malformed.trim()), "{malformed:?}: {error}");
         }
     }
 
     #[test]
     fn non_contiguous_netmask_is_rejected() {
-        let text = "route 10.0.0.0 255.0.255.0\n";
-        let p = parse_ovpn_conf(text).unwrap();
-        assert!(p.routes.is_empty());
+        let error = parse_ovpn_conf("route 10.0.0.0 255.0.255.0\n")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("route 10.0.0.0 255.0.255.0"), "{error}");
     }
 
     #[test]

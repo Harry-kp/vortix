@@ -4,6 +4,26 @@ After an upgrade, Vortix 0.5.0 and later show the steps your computer needs: the
 until you press `y`, and every command (except under `-q`) until one runs with `sudo`. This
 page is the full version.
 
+## Upgrading from 0.7.0 to 0.7.1
+
+0.7.1 refuses OpenVPN route lines it cannot apply when a profile is imported. 0.7.0 accepted
+them and then failed every connect. A saved profile with one of these lines is no longer
+listed, and the log names the line:
+
+- `redirect-private`, `redirect-gateway` with `block-local` or a flag Vortix does not know, and
+  `redirect-gateway-ipv6` with arguments;
+- `route` or `route-ipv6` through a gateway other than the VPN (`net_gateway`, `remote_host` or
+  an address);
+- a `route`, `route-ipv6`, `route-gateway`, `route-ipv6-gateway` or `route-metric` line Vortix
+  cannot read.
+
+Edit the original file as the import message says, then import it again. It is listed as
+`NAME_1`, because the old copy still holds its name:
+
+```bash
+vortix import ./NAME.ovpn
+```
+
 ## Upgrading from 0.6.0 to 0.7.0
 
 0.7.0 refuses some profile lines that 0.6.0 passed to OpenVPN or skipped. A profile with one

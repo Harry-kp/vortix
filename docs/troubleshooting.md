@@ -136,6 +136,14 @@ dashboard's Logs panel (`f` until the title names the profile).
   [SECURITY.md](../SECURITY.md).
 - TLS timeout: the server is unreachable, or the certificates or protocol do not match.
 - Connected but no traffic: the server's pushed routes, forwarding or NAT.
+- ``… is not supported: …`` at import, quoting a `route`, `route-ipv6`, `route-gateway`,
+  `route-ipv6-gateway`, `route-metric`, `redirect-gateway`, `redirect-gateway-ipv6` or
+  `redirect-private` line: Vortix sends routes only through the VPN and cannot apply that line.
+  Change or remove it as the message says, then import the profile again.
+- ``the server pushed `…`, which Vortix cannot apply``: the server sends a route through the
+  local network, a `redirect-gateway` Vortix cannot apply, or a gateway or metric Vortix cannot
+  read. Add
+  `pull-filter ignore "<that directive>"` to the profile, or change it on the server.
 - ``OpenVPN `pull-filter` must be …`` at import: write `pull-filter accept|ignore|reject "text"`, with
   the text quoted when it has spaces; `openvpn` refuses any other form too.
 
