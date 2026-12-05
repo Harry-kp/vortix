@@ -903,17 +903,29 @@ fn acquire_nonblocking_lock(path: &std::path::Path) -> std::io::Result<std::fs::
     Ok(file)
 }
 
-/// Point the global config dir at a fresh temp dir for one test. Hold the
-/// guard for the test's lifetime: the config dir is process-wide.
+/// One test's hold on the process-wide config dir. Fields drop in order: the
+/// folder is deleted before the lock lets the next test in.
 #[cfg(test)]
-pub(crate) fn set_temp_config_dir() -> (tempfile::TempDir, std::sync::MutexGuard<'static, ()>) {
+pub(crate) struct TempConfigDir {
+    _dir: tempfile::TempDir,
+    _guard: std::sync::MutexGuard<'static, ()>,
+}
+
+/// Serialize a test that uses the config dir. The config dir is set once per
+/// process (the first `set_config_dir` wins, here or in `app::tests`), so this
+/// call's folder is used only if it is first; tests that share it run one at a time.
+#[cfg(test)]
+pub(crate) fn set_temp_config_dir() -> TempConfigDir {
     static GUARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let guard = GUARD
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let dir = tempfile::tempdir().unwrap();
+    let dir = owned_file::private_tempdir();
     set_config_dir(dir.path().to_path_buf());
-    (dir, guard)
+    TempConfigDir {
+        _dir: dir,
+        _guard: guard,
+    }
 }
 
 #[cfg(test)]

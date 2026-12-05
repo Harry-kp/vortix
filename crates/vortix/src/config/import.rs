@@ -521,7 +521,7 @@ mod more_tests {
 
     #[test]
     fn download_url_credentials_stay_out_of_the_log_and_argv() {
-        let (_config, _guard) = crate::config::set_temp_config_dir();
+        let _config = crate::config::set_temp_config_dir();
         let _ = download_profile("https://alice:hunter2pass@vpn.example.com/x.conf?token=s3cr3t");
         let secret = |text: &str| text.contains("hunter2pass") || text.contains("s3cr3t");
         assert!(!crate::logger::get_logs()
@@ -566,7 +566,7 @@ mod more_tests {
 
     #[test]
     fn cleanup_removes_a_downloaded_file() {
-        let (_config, _guard) = crate::config::set_temp_config_dir();
+        let _config = crate::config::set_temp_config_dir();
         let dir = crate::config::get_config_dir().unwrap().join("downloads");
         crate::config::owned_file::create_private_dir_all(&dir).unwrap();
         let path = dir.join("vortix-test-cleanup.ovpn");
