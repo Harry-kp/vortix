@@ -366,7 +366,7 @@ mod tests {
     /// route, so it is read back even with no firewall or DNS to check.
     #[test]
     fn server_routes_are_read_back() {
-        let (_config, _guard) = crate::config::set_temp_config_dir();
+        let _config = crate::config::set_temp_config_dir();
         let dir = tempfile::tempdir().unwrap();
         let (uid, _) = crate::platform::effective_user_group_ids();
         let store = Arc::new(
@@ -385,7 +385,7 @@ mod tests {
     /// next apply, instead of being forgotten on the host.
     #[test]
     fn a_failed_route_removal_is_retried() {
-        let (_config, _guard) = crate::config::set_temp_config_dir();
+        let _config = crate::config::set_temp_config_dir();
         let dir = crate::config::owned_file::private_tempdir();
         let (uid, _) = crate::platform::effective_user_group_ids();
         let store = Arc::new(
