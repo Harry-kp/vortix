@@ -2,9 +2,14 @@
 
 [![Test](https://github.com/Harry-kp/vortix/actions/workflows/test.yml/badge.svg)](https://github.com/Harry-kp/vortix/actions/workflows/test.yml)
 [![Lint](https://github.com/Harry-kp/vortix/actions/workflows/lint.yml/badge.svg)](https://github.com/Harry-kp/vortix/actions/workflows/lint.yml)
+[![Release](https://img.shields.io/github/v/release/Harry-kp/vortix)](https://github.com/Harry-kp/vortix/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/Harry-kp/vortix/total)](https://github.com/Harry-kp/vortix/releases)
+[![Stars](https://img.shields.io/github/stars/Harry-kp/vortix?style=flat)](https://github.com/Harry-kp/vortix)
+[![Platforms](https://img.shields.io/badge/platform-macOS%20%7C%20Linux-lightgrey)](#platform-support)
 [![Crates.io](https://img.shields.io/crates/v/vortix.svg)](https://crates.io/crates/vortix)
 [![Homebrew](https://img.shields.io/homebrew/v/vortix?logo=homebrew)](https://formulae.brew.sh/formula/vortix)
 [![Arch Linux](https://img.shields.io/badge/Arch_Linux-extra-1793D1?logo=archlinux&logoColor=white)](https://archlinux.org/packages/extra/x86_64/vortix/)
+[![npm](https://img.shields.io/npm/v/@harry-kp/vortix?logo=npm)](https://www.npmjs.com/package/@harry-kp/vortix)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/Harry-kp/vortix/blob/main/LICENSE)
 
 VPN terminal UI (TUI) for WireGuard and OpenVPN with multi-tunnel control, real-time telemetry, and a kill switch.
