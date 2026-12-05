@@ -52,8 +52,7 @@ harrykp@192.168.1.97`, checkout at `~/vortix`, profiles already imported. It
 has passwordless sudo and the user allows using it **there** (never on the
 Mac). Sync with `git fetch origin <branch> && git checkout -B lab FETCH_HEAD`
 (or `scp` a changed file), build with `cargo build -p vortix`, test with
-`umask 022 && cargo test -p vortix` (the login umask 002 makes the file-safety tests refuse
-their temp dirs), and run as
+`cargo test -p vortix`, and run as
 `sudo -n env SUDO_UID=1000 SUDO_GID=1000 SUDO_USER=harrykp ./target/debug/vortix …`.
 tmux session `vxlinux` has root windows 1 and 2 for the TUI. The lab also hosts
 `arch`, `cachyos` and `fedora44` VMs; `scripts/p0-vms.sh` runs the smoke set and a new

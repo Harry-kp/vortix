@@ -2110,7 +2110,7 @@ fn a_connection_judged_again_is_listed_once() {
 
 #[test]
 fn theme_toggle_persists_restyles_cached_content_and_reports_success() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = crate::config::owned_file::private_tempdir();
     let mut app = test_app();
     app.runtime.config_dir = temp.path().to_path_buf();
     app.runtime.config.theme = crate::ui::theme::ThemeChoice::Synthwave;
@@ -2207,7 +2207,7 @@ fn second_theme_toggle_waits_for_the_pending_save() {
 
 #[test]
 fn quit_waits_for_in_flight_theme_persistence() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = crate::config::owned_file::private_tempdir();
     let mut app = test_app();
     app.runtime.config_dir = temp.path().to_path_buf();
     app.runtime.config.theme = crate::ui::theme::ThemeChoice::Synthwave;
@@ -2390,10 +2390,7 @@ fn diagnostic_log_batch_rotates_before_crossing_the_boundary() {
 #[test]
 fn test_auth_delete_profile_cleans_auth_file() {
     let mut app = test_app();
-    let tmp = tempfile::Builder::new()
-        .prefix("vortix_auth_")
-        .tempdir()
-        .unwrap();
+    let tmp = crate::config::owned_file::private_tempdir();
     let profiles_dir = tmp.path().join(crate::constants::PROFILES_DIR_NAME);
     std::fs::create_dir(&profiles_dir).unwrap();
     let stable_id = crate::profile::ProfileId::parse("11".repeat(32)).unwrap();
