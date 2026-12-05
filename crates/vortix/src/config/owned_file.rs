@@ -429,23 +429,21 @@ fn prepare_created_descriptor(
     }
     Ok(())
 }
-#[derive(Clone, Copy)]
-struct EntryReadPolicy {
-    max_bytes: u64,
-    forbidden_permission_bits: u32,
-    require_single_link: bool,
-}
-
+/// Read a user configuration entry without following links.
+///
+/// Unlike canonical private state, ordinary user configuration may be
+/// world-readable, and also group-writable as a hand edit under umask 0002
+/// leaves it; saving replaces it with an owner-only file.
 #[allow(unsafe_code)]
-fn read_owned_entry_with_policy(
+pub(crate) fn read_owned_user_entry(
     directory: &OwnedDirectory,
     name: &str,
     expected_uid: u32,
-    policy: EntryReadPolicy,
+    max_bytes: u64,
 ) -> Result<Option<Vec<u8>>, FileError> {
     use std::ffi::CString;
     use std::io::Read as _;
-    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+    use std::os::unix::fs::MetadataExt as _;
 
     let name = CString::new(name).map_err(|_| FileError::UnsafeFile)?;
     let mut file = match openat(directory, &name, libc::O_RDONLY, 0) {
@@ -455,49 +453,21 @@ fn read_owned_entry_with_policy(
         Err(error) => return Err(error.into()),
     };
     let metadata = file.metadata()?;
-    if !metadata.is_file()
-        || metadata.uid() != expected_uid
-        || (policy.require_single_link && metadata.nlink() != 1)
-        || metadata.permissions().mode() & policy.forbidden_permission_bits != 0
-    {
+    if !metadata.is_file() || metadata.uid() != expected_uid || metadata.nlink() != 1 {
         return Err(FileError::UnsafeFile);
     }
-    if metadata.len() > policy.max_bytes {
+    if metadata.len() > max_bytes {
         return Err(FileError::Capacity);
     }
     let capacity = usize::try_from(metadata.len()).map_err(|_| FileError::Capacity)?;
     let mut bytes = Vec::with_capacity(capacity);
     file.by_ref()
-        .take(policy.max_bytes.saturating_add(1))
+        .take(max_bytes.saturating_add(1))
         .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > policy.max_bytes {
+    if bytes.len() as u64 > max_bytes {
         return Err(FileError::Capacity);
     }
     Ok(Some(bytes))
-}
-
-/// Read a user configuration entry without following links.
-///
-/// Unlike canonical private state, ordinary user configuration may be
-/// world-readable for compatibility, but it must never be writable by a
-/// different principal.
-#[allow(unsafe_code)]
-pub(crate) fn read_owned_user_entry(
-    directory: &OwnedDirectory,
-    name: &str,
-    expected_uid: u32,
-    max_bytes: u64,
-) -> Result<Option<Vec<u8>>, FileError> {
-    read_owned_entry_with_policy(
-        directory,
-        name,
-        expected_uid,
-        EntryReadPolicy {
-            max_bytes,
-            forbidden_permission_bits: 0o022,
-            require_single_link: true,
-        },
-    )
 }
 
 pub(crate) fn write_owned_atomic(

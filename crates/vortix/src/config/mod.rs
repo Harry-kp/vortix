@@ -1282,26 +1282,40 @@ mod tests {
         ));
     }
 
+    /// A config.toml edited by hand under umask 0002 is 0664; saving the theme
+    /// narrows it to owner-only instead of refusing it.
     #[test]
-    fn persist_theme_refuses_writable_or_multiply_linked_config() {
+    fn persist_theme_makes_a_group_writable_config_private() {
         use std::os::unix::fs::PermissionsExt as _;
 
-        let writable_dir = crate::config::owned_file::private_tempdir();
-        let writable = writable_dir.path().join(CONFIG_FILE);
-        std::fs::write(&writable, "theme = \"synthwave\"\n").unwrap();
-        std::fs::set_permissions(&writable, std::fs::Permissions::from_mode(0o664)).unwrap();
-        assert!(
-            persist_theme_choice(writable_dir.path(), crate::ui::theme::ThemeChoice::Terminal)
-                .unwrap_err()
-                .contains("safely read")
-        );
+        let dir = crate::config::owned_file::private_tempdir();
+        let config_path = dir.path().join(CONFIG_FILE);
+        std::fs::write(&config_path, "tick_rate = 500\n").unwrap();
+        std::fs::set_permissions(&config_path, std::fs::Permissions::from_mode(0o664)).unwrap();
 
-        let linked_dir = crate::config::owned_file::private_tempdir();
-        let linked = linked_dir.path().join(CONFIG_FILE);
+        persist_theme_choice(dir.path(), crate::ui::theme::ThemeChoice::Terminal).unwrap();
+
+        let saved = std::fs::read_to_string(&config_path).unwrap();
+        assert!(saved.contains("tick_rate = 500"));
+        assert!(saved.contains("theme = \"terminal\""));
+        assert_eq!(
+            std::fs::metadata(&config_path)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+    }
+
+    #[test]
+    fn persist_theme_refuses_a_multiply_linked_config() {
+        let dir = crate::config::owned_file::private_tempdir();
+        let linked = dir.path().join(CONFIG_FILE);
         crate::config::owned_file::write_private_test_file(&linked, "theme = \"synthwave\"\n");
-        std::fs::hard_link(&linked, linked_dir.path().join("config.backup")).unwrap();
+        std::fs::hard_link(&linked, dir.path().join("config.backup")).unwrap();
         assert!(
-            persist_theme_choice(linked_dir.path(), crate::ui::theme::ThemeChoice::Terminal)
+            persist_theme_choice(dir.path(), crate::ui::theme::ThemeChoice::Terminal)
                 .unwrap_err()
                 .contains("safely read")
         );
