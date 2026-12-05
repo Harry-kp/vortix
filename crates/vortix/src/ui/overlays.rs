@@ -1176,7 +1176,7 @@ pub mod help {
     ),
     (
         "Defense → Killswitch",
-        "Current kill switch mode and runtime state. Modes: {off} (no firewall), {block_on_drop} (firewall armed but quiet while VPN is up; engages default-DROP egress the moment VPN drops — also reads 'VPN dropped' with 'press r to reconnect' sub-line during the drop window), {vpn_only} (firewall always engaged with per-tunnel ACCEPT rules — closes the gap-between-drop-and-reconnect leak window). Cycle modes with Shift+K.",
+        "Current kill switch mode and runtime state. Modes: {off} (no firewall), {block_on_drop} (firewall armed but quiet while VPN is up; engages default-DROP egress the moment VPN drops and while it reconnects — also reads 'VPN dropped' with 'press r to reconnect' sub-line meanwhile), {vpn_only} (firewall always engaged with per-tunnel ACCEPT rules — blocks whenever no VPN is up). Cycle modes with Shift+K.",
     ),
     (
         "Defense → Encryption",

@@ -136,7 +136,7 @@ variants never leak into output; route every string through the helpers on
 | Enum | Slug | Behaviour |
 |---|---|---|
 | `Off` | `off` | No firewall rules. Real IP exposed if the VPN drops. |
-| `Auto` | `block-on-drop` | Armed while a VPN is up; blocks egress only on an unexpected drop. |
+| `Auto` | `block-on-drop` | Armed while a VPN is up; blocks egress on an unexpected drop and during a reconnect. |
 | `AlwaysOn` | `vpn-only` | Firewall always engaged: default-drop plus per-tunnel allow rules. State is always `Blocking`, never `Armed`. |
 
 No aliases: `auto`/`always` are rejected with "Use: off, block-on-drop, vpn-only".

@@ -298,7 +298,8 @@ pub enum Commands {
     /// Modes (same labels shown in the TUI and JSON envelope):
     ///   off            — disabled; no firewall rules.
     ///   block-on-drop  — armed while a VPN is up; engages default-DROP
-    ///                    egress only when the VPN drops unexpectedly.
+    ///                    egress when the VPN drops unexpectedly and
+    ///                    while it reconnects.
     ///                    Allows non-VPN traffic while disconnected.
     ///   vpn-only       — firewall stays engaged whether VPN is up or
     ///                    down. Default-DROP egress + ACCEPT rules for

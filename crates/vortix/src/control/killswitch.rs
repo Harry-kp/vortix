@@ -22,8 +22,8 @@ pub enum KillSwitchMode {
     /// No traffic blocking. Slug: `off`.
     #[default]
     Off,
-    /// Blocks only on unexpected VPN drops, releases on manual
-    /// disconnect. Slug: `block-on-drop`.
+    /// Blocks on unexpected VPN drops and during reconnects, releases on
+    /// manual disconnect. Slug: `block-on-drop`.
     Auto,
     /// Keeps the firewall engaged whether VPN is up or down
     /// (default-DROP egress + per-tunnel ACCEPT rules). Slug:
@@ -76,7 +76,9 @@ impl KillSwitchMode {
     pub const fn one_liner(self) -> &'static str {
         match self {
             Self::Off => "All traffic flows. If the VPN drops, your real IP is exposed.",
-            Self::Auto => "If the VPN drops unexpectedly, block all traffic until you reconnect.",
+            Self::Auto => {
+                "If the VPN drops unexpectedly or reconnects, block all traffic until it is back."
+            }
             Self::AlwaysOn => "Only traffic through active VPN tunnels. No internet without a VPN.",
         }
     }

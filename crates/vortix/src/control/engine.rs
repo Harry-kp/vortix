@@ -966,8 +966,8 @@ impl Engine {
                     .begin(spec, rank, None, matches!(need, Need::Prompt(_)))
                     .is_ok()
                 {
-                    if let Some(old) = restart.as_ref().filter(|old| old.recovering.is_some()) {
-                        self.state.resume_recovery(profile_id, old.signing_in);
+                    if let Some(old) = &restart {
+                        self.state.resume_recovery(profile_id, old);
                     }
                     match need {
                         Need::Ready {
@@ -1903,6 +1903,22 @@ mod tests {
             "no notice after {:?}",
             engine.notices.back().map(|notice| &notice.text)
         );
+    }
+
+    /// `r` on a healthy tunnel under block-on-drop: the firewall blocks until
+    /// the tunnel is back.
+    #[test]
+    fn a_reconnect_keeps_block_on_drop_blocking() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut engine, _rx) = test_engine(dir.path(), vec![ovpn(dir.path(), "a", 5)]);
+        engine.state.kill_switch = KillSwitchMode::Auto;
+        up(&mut engine, "a", 1);
+        assert!(!engine.state.plan_input().dropped);
+
+        engine.command(2, Command::Reconnect(ProfileId::new("a")));
+        let tunnel = engine.state.get(&ProfileId::new("a")).expect("restarting");
+        assert_ne!(tunnel.phase, Phase::Up);
+        assert!(engine.state.plan_input().dropped, "blocks until it is back");
     }
 
     /// A reconnect whose profile no longer parses says why instead of "cancelled".
