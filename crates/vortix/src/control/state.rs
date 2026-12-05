@@ -61,7 +61,8 @@ pub struct Tunnel {
     pub replaces: Option<BTreeSet<ProfileId>>,
     /// Reconnect attempt after an unexpected drop, while recovering.
     pub recovering: Option<u32>,
-    /// Start again once stopped (a reconnect).
+    /// Start again once stopped (a reconnect). Set on the new start too, until
+    /// it comes up or fails: block-on-drop keeps blocking through a reconnect.
     pub restart: bool,
     /// A dropped tunnel's teardown is still running; no retry until it ends.
     pub draining: bool,
@@ -208,6 +209,7 @@ impl State {
         tunnel.since = SystemTime::now();
         tunnel.recovering = None;
         tunnel.signing_in = false;
+        tunnel.restart = false;
         let Some(mut replaces) = tunnel.replaces.take() else {
             return BTreeSet::new();
         };
@@ -234,6 +236,7 @@ impl State {
         if !matches!(tunnel.phase, Phase::Starting | Phase::AwaitingCredentials) {
             return true;
         }
+        tunnel.restart = false;
         if tunnel.recovering.is_some() {
             tunnel.phase = Phase::Waiting { retry_at };
             true
@@ -330,15 +333,20 @@ impl State {
         stopped
     }
 
-    fn awaiting_recovery(&self) -> bool {
+    /// A tunnel dropped and not back yet. With `reconnecting`, a reconnect the
+    /// user asked for counts too.
+    fn awaiting_recovery(&self, reconnecting: bool) -> bool {
         self.tunnels.values().any(|tunnel| {
-            tunnel.recovering.is_some() && !tunnel.signing_in && tunnel.phase != Phase::Stopping
+            !tunnel.signing_in
+                && ((reconnecting && tunnel.restart)
+                    || (tunnel.recovering.is_some() && tunnel.phase != Phase::Stopping))
         })
     }
 
     /// Vortix is exiting: a block-on-drop block outlives the tunnels it stops.
+    /// Quitting mid-reconnect is a disconnect, so that block lifts.
     pub fn hold_drop(&mut self) {
-        self.held_drop |= self.kill_switch == KillSwitchMode::Auto && self.awaiting_recovery();
+        self.held_drop |= self.kill_switch == KillSwitchMode::Auto && self.awaiting_recovery(false);
     }
 
     /// The tunnel is gone. Returns it when it asked to start again.
@@ -349,11 +357,15 @@ impl State {
     }
 
     /// Keep a restarted tunnel counted as dropped, so block-on-drop keeps
-    /// blocking until the restart actually comes up.
-    pub fn resume_recovery(&mut self, profile_id: &ProfileId, signing_in: bool) {
+    /// blocking until the restart actually comes up. Only a tunnel that was
+    /// already recovering retries if the new start fails.
+    pub fn resume_recovery(&mut self, profile_id: &ProfileId, old: &Tunnel) {
         if let Some(tunnel) = self.tunnels.get_mut(profile_id) {
-            tunnel.recovering = Some(0);
-            tunnel.signing_in = signing_in;
+            tunnel.restart = true;
+            tunnel.signing_in = old.signing_in;
+            if old.recovering.is_some() {
+                tunnel.recovering = Some(0);
+            }
         }
     }
 
@@ -410,7 +422,7 @@ impl State {
             .collect();
         let pending_group = pending.iter().find_map(|tunnel| tunnel.spec.group);
         let pending_mark = pending.iter().find_map(|tunnel| tunnel.spec.mark);
-        let dropped = self.held_drop || self.awaiting_recovery();
+        let dropped = self.held_drop || self.awaiting_recovery(true);
         let releasing = self
             .tunnels
             .values()
@@ -780,7 +792,7 @@ mod tests {
         state
             .begin(spec("01", "100.64.0.0/10"), 2, None, false)
             .unwrap();
-        state.resume_recovery(&id("01"), old.signing_in);
+        state.resume_recovery(&id("01"), &old);
         assert!(!state.plan_input().dropped);
     }
 
@@ -844,7 +856,7 @@ mod tests {
         state
             .begin(spec("01", "0.0.0.0/0"), 2, None, false)
             .unwrap();
-        state.resume_recovery(&id("01"), false);
+        state.resume_recovery(&id("01"), &old);
         assert!(
             state.plan_input().dropped,
             "still blocking while it restarts"
@@ -854,6 +866,96 @@ mod tests {
             "a failed restart keeps waiting instead of forgetting the drop"
         );
         assert!(state.plan_input().dropped);
+    }
+
+    /// A reconnect is not a disconnect: block-on-drop keeps blocking, apart
+    /// from the tunnel's own server, from the stop until the tunnel is back.
+    #[test]
+    fn reconnecting_a_healthy_tunnel_keeps_block_on_drop_blocking() {
+        let mut state = State {
+            kill_switch: KillSwitchMode::Auto,
+            ..State::default()
+        };
+        state
+            .begin(spec("01", "0.0.0.0/0"), 1, None, false)
+            .unwrap();
+        state.came_up(&id("01"), "wg0".into(), [], [], None);
+        assert!(!state.plan_input().dropped);
+
+        assert!(state.restart(&id("01")));
+        assert!(state.plan_input().dropped, "while the old tunnel stops");
+        let old = state.stopped(&id("01")).expect("restart requested");
+        state
+            .begin(spec("01", "0.0.0.0/0"), 2, None, false)
+            .unwrap();
+        state.resume_recovery(&id("01"), &old);
+        let input = state.plan_input();
+        assert!(input.dropped, "while the new one starts");
+        let crate::control::plan::Firewall::Block(allow) =
+            crate::control::plan::plan(&input).firewall
+        else {
+            panic!("block-on-drop opened the firewall during a reconnect");
+        };
+        assert!(!allow.is_empty(), "the tunnel's server stays reachable");
+
+        state.came_up(&id("01"), "wg0".into(), [], [], None);
+        assert!(!state.plan_input().dropped, "back up");
+        assert!(state.restart(&id("01")));
+        state.stopped(&id("01")).expect("restart requested");
+        state
+            .begin(spec("01", "0.0.0.0/0"), 3, None, false)
+            .unwrap();
+        state.resume_recovery(&id("01"), &old);
+        assert!(
+            !state.start_failed(&id("01"), None),
+            "a failed reconnect of a healthy tunnel does not retry"
+        );
+        assert!(!state.plan_input().dropped, "and does not keep blocking");
+        state
+            .begin(spec("01", "0.0.0.0/0"), 4, None, false)
+            .unwrap();
+        state.came_up(&id("01"), "wg0".into(), [], [], None);
+        assert!(state.stop(&id("01")));
+        assert!(
+            !state.plan_input().dropped,
+            "a plain disconnect does not block"
+        );
+    }
+
+    /// Quitting in the middle of a reconnect is a disconnect: the block does
+    /// not outlive Vortix.
+    #[test]
+    fn quitting_mid_reconnect_does_not_hold_the_block() {
+        let mut state = State {
+            kill_switch: KillSwitchMode::Auto,
+            ..State::default()
+        };
+        state
+            .begin(spec("01", "0.0.0.0/0"), 1, None, false)
+            .unwrap();
+        state.came_up(&id("01"), "wg0".into(), [], [], None);
+        assert!(state.restart(&id("01")));
+        state.hold_drop();
+        state.stopped(&id("01"));
+        assert!(!state.plan_input().dropped);
+    }
+
+    /// A reconnect whose stop fails leaves the tunnel up, and not counted as
+    /// dropped: block-on-drop must not block a working tunnel.
+    #[test]
+    fn a_reconnect_that_cannot_stop_the_tunnel_does_not_block() {
+        let mut state = State {
+            kill_switch: KillSwitchMode::Auto,
+            ..State::default()
+        };
+        state
+            .begin(spec("01", "10.0.0.0/8"), 1, None, false)
+            .unwrap();
+        state.came_up(&id("01"), "wg0".into(), [], [], None);
+        assert!(state.restart(&id("01")));
+        state.stop_failed(&id("01"));
+        assert_eq!(state.get(&id("01")).unwrap().phase, Phase::Up);
+        assert!(!state.plan_input().dropped);
     }
 
     /// Every sequence of up to five events over three profiles keeps every

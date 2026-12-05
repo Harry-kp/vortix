@@ -739,7 +739,7 @@ fn push_strip(line: &mut Line<'static>, with_label: bool, inner: &[Span<'static>
 /// - `KS:Off` — no firewall rules (mode `Off`)
 /// - `KS:Watch` — `Auto` + `Armed`; watching the VPN (green / healthy)
 /// - `KS:VPN-only` — `AlwaysOn` + `Blocking`; steady state (green / working as configured, NOT an alarm)
-/// - `KS:DROPPED` — `Auto` + `Blocking`; VPN actually dropped, firewall engaged (red / alarm)
+/// - `KS:DROPPED` — `Auto` + `Blocking`; VPN dropped or reconnecting, firewall engaged (red / alarm)
 ///
 /// The variant names `Off` / `Auto` / `AlwaysOn` are the stable
 /// CLI/JSON contract — never renamed. The labels here are the UI
