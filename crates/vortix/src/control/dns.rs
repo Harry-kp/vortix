@@ -706,16 +706,13 @@ mod tests {
 
     #[test]
     fn pinned_directory_survives_path_swap_without_touching_victim() {
-        use std::os::unix::fs::{symlink, DirBuilderExt as _};
+        use std::os::unix::fs::symlink;
 
         let temp = crate::config::owned_file::private_tempdir();
         let config = temp.path().join("config");
         let pinned = temp.path().join("pinned");
         let victim = temp.path().join("victim");
-        std::fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&config)
-            .unwrap();
+        crate::config::owned_file::create_private_dir_all(&config).unwrap();
         std::fs::create_dir(&victim).unwrap();
 
         atomic_write_user_file_with_hook(&config, b"pinned state", || {
@@ -733,16 +730,13 @@ mod tests {
 
     #[test]
     fn policy_lock_uses_pinned_directory_after_path_swap() {
-        use std::os::unix::fs::{symlink, DirBuilderExt as _};
+        use std::os::unix::fs::symlink;
 
         let temp = crate::config::owned_file::private_tempdir();
         let config = temp.path().join("config");
         let pinned = temp.path().join("pinned");
         let victim = temp.path().join("victim");
-        std::fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&config)
-            .unwrap();
+        crate::config::owned_file::create_private_dir_all(&config).unwrap();
         std::fs::create_dir(&victim).unwrap();
 
         let lock = acquire_policy_lock_with_hook(&config, || {

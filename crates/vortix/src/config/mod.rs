@@ -1298,7 +1298,7 @@ mod tests {
 
         let linked_dir = crate::config::owned_file::private_tempdir();
         let linked = linked_dir.path().join(CONFIG_FILE);
-        std::fs::write(&linked, "theme = \"synthwave\"\n").unwrap();
+        crate::config::owned_file::write_private_test_file(&linked, "theme = \"synthwave\"\n");
         std::fs::hard_link(&linked, linked_dir.path().join("config.backup")).unwrap();
         assert!(
             persist_theme_choice(linked_dir.path(), crate::ui::theme::ThemeChoice::Terminal)

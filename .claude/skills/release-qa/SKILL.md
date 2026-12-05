@@ -29,7 +29,7 @@ machine.
 ## 1. Gate
 
 `scripts/ci-local.sh --quick` on the Mac. On the lab: sync the branch, then
-`umask 022 && cargo build -p vortix && cargo test -p vortix` (the `fix-bug`
+`cargo build -p vortix && cargo test -p vortix` (the `fix-bug`
 skill has the exact `lab()` function and `git apply` sync). Stop on red.
 
 Release QA tests the binaries; the release workflow also *publishes* them, and a job that runs

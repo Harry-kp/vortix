@@ -127,10 +127,8 @@ lab() { ssh -i ~/.ssh/vortix_lab_ed25519 -o BatchMode=yes harrykp@192.168.1.97 "
 lab 'cd ~/vortix && git fetch -q origin main && git checkout -q -f -B lab FETCH_HEAD'
 git add -A crates scripts tests      # so new files travel too
 git diff --cached origin/main -- crates scripts tests | lab 'cd ~/vortix && git apply --index'
-lab 'cd ~/vortix && umask 022 && cargo build -p vortix && cargo test -p vortix'
+lab 'cd ~/vortix && cargo build -p vortix && cargo test -p vortix'
 ```
-
-`umask 022` matters; see docs/live-testing.md "Linux lab".
 
 **Live check** when the change affects runtime behaviour (connect, routes, DNS,
 kill switch, TUI frames), on both machines:
