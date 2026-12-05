@@ -4,7 +4,7 @@
 [![Lint](https://github.com/Harry-kp/vortix/actions/workflows/lint.yml/badge.svg)](https://github.com/Harry-kp/vortix/actions/workflows/lint.yml)
 [![Release](https://img.shields.io/github/v/release/Harry-kp/vortix)](https://github.com/Harry-kp/vortix/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/Harry-kp/vortix/total)](https://github.com/Harry-kp/vortix/releases)
-[![Stars](https://img.shields.io/github/stars/Harry-kp/vortix?style=flat)](https://github.com/Harry-kp/vortix/stargazers)
+[![Stars](https://img.shields.io/github/stars/Harry-kp/vortix?style=flat)](https://github.com/Harry-kp/vortix)
 [![Platforms](https://img.shields.io/badge/platform-macOS%20%7C%20Linux-lightgrey)](#platform-support)
 [![Crates.io](https://img.shields.io/crates/v/vortix.svg)](https://crates.io/crates/vortix)
 [![Homebrew](https://img.shields.io/homebrew/v/vortix?logo=homebrew)](https://formulae.brew.sh/formula/vortix)
