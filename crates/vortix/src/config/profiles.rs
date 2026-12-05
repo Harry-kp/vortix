@@ -1016,4 +1016,23 @@ MIIDqzCCApOgAwIB...
             parse_openvpn_config("client\ndev tap\nremote 192.0.2.1 1194\n", path).unwrap_err();
         assert!(error.contains("TAP"), "{error}");
     }
+
+    /// Every connect refused these after the tunnel was up; import names the line instead.
+    #[test]
+    fn import_names_a_route_line_vortix_cannot_apply() {
+        let path = std::path::Path::new("/tmp/routes.ovpn");
+        for line in [
+            "redirect-private def1",
+            "route 192.0.2.0 255.255.255.0 net_gateway",
+            "redirect-gateway def1 block-local",
+            "route-metric invalid",
+        ] {
+            let error = parse_openvpn_config(
+                &format!("client\ndev tun\nremote 192.0.2.1 1194\n{line}\n"),
+                path,
+            )
+            .unwrap_err();
+            assert!(error.contains(line), "{line}: {error}");
+        }
+    }
 }

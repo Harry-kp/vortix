@@ -117,6 +117,17 @@ pub const RELEASES: &[Release] = &[
             "`vortix down` with nothing connected also lifts a block-on-drop block.",
         ],
     },
+    Release {
+        version: "0.7.1",
+        steps: &[Step {
+            os: Os::Any,
+            when: When::Always,
+            title: "If an OpenVPN profile is missing from the list, fix its route line",
+            why: "Vortix now refuses OpenVPN route lines it cannot apply when a profile is imported, instead of failing every connect. A profile with one is no longer listed, and the log names the line. Edit the file, then import it again; it is listed as NAME_1. Skip this if every profile is listed.",
+            commands: &[],
+        }],
+        highlights: &["block-on-drop keeps blocking while a tunnel reconnects."],
+    },
 ];
 
 /// What the config directory's history says about this run.
