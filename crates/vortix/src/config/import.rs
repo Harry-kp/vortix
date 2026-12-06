@@ -6,6 +6,8 @@ pub enum ImportTarget {
     Url(String),
     File(PathBuf),
     Directory(PathBuf),
+    /// A provider account; adding it calls the provider's API.
+    Account(crate::provider::ProviderDriver, String),
 }
 
 /// Helper to expand paths with ~ to standard `PathBuf`
@@ -64,7 +66,7 @@ pub fn resolve_target(input: &str) -> Result<ImportTarget, String> {
     // 3. Check file existence and type; a mesh vendor's name adds its network.
     if !path.exists() {
         if let Some((driver, account)) = crate::provider::account_from_words(input) {
-            return crate::provider::add(driver, &account?).map(ImportTarget::File);
+            return Ok(ImportTarget::Account(driver, account?));
         }
         if let Some((driver, profile)) = crate::mesh::profile_from_words(input) {
             let profile = profile?;
@@ -208,6 +210,20 @@ mod tests {
             panic!("ftp must be refused");
         };
         assert!(error.starts_with("Only http:// and https://"), "{error}");
+    }
+
+    /// The account number is checked before any call to the provider.
+    #[test]
+    fn a_provider_account_is_checked_before_it_is_added() {
+        let Err(error) = resolve_target("mullvad 1234") else {
+            panic!("a short account number must be refused");
+        };
+        assert!(error.contains("16 digits"), "{error}");
+        assert!(matches!(
+            resolve_target("mullvad 1234 5678 9012 3456"),
+            Ok(ImportTarget::Account(crate::provider::ProviderDriver::Mullvad, account))
+                if account == "1234567890123456"
+        ));
     }
 
     #[test]

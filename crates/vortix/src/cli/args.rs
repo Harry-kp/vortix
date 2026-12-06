@@ -114,6 +114,12 @@ pub enum Commands {
         /// with code 4, so scripts can branch.
         #[arg(short, long)]
         yes: bool,
+
+        /// For a provider profile such as Mullvad: connect through the
+        /// fastest server matching a hostname (se-got-wg-001), a hostname
+        /// prefix (se, se-got), a country or a city
+        #[arg(long, value_name = "PLACE")]
+        server: Option<String>,
     },
 
     /// Disconnect from VPN
@@ -574,6 +580,7 @@ mod tests {
             profile,
             timeout,
             yes,
+            ..
         }) = args.command
         else {
             panic!("expected Up");
@@ -599,10 +606,17 @@ mod tests {
             profile,
             timeout,
             yes,
+            server,
         }) = args.command
         else {
             panic!("expected Up");
         };
+        assert_eq!(server, None);
+        let with_server = parse(&["vortix", "up", "mullvad", "--server", "se-got"]);
+        let Some(Commands::Up { server, .. }) = with_server.command else {
+            panic!("expected Up");
+        };
+        assert_eq!(server.as_deref(), Some("se-got"));
         assert_eq!(profile.as_deref(), Some("corp"));
         assert_eq!(timeout, None);
         assert!(

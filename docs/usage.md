@@ -148,6 +148,7 @@ vortix import ./work.conf          # WireGuard .conf, OpenVPN .ovpn or .conf, Ne
 vortix import ./profiles/          # every supported file in a directory
 vortix import https://example.com/work.ovpn
 vortix import netbird https://nb.example.com   # a NetBird network (see NetBird networks)
+sudo vortix import mullvad 1234 5678 9012 3456 # a Mullvad account (see Mullvad accounts)
 vortix list                        # --sort name|protocol|last-used, --reverse, --protocol wireguard|openvpn|netbird, --names-only
 vortix show work                   # name, protocol, location and file; --raw prints the file, secrets included
 vortix rename work work-eu
@@ -222,6 +223,30 @@ up at a time. Connection Details shows how many peers are up (connected or idle)
 `network.networks` (`name`, `range`, `selected`) and `network.peers` (`name`, `address`,
 `connected`, `idle`, `relayed`, `latency_ms`). Choosing networks and the exit node stays in NetBird's
 dashboard or `netbird networks select`.
+
+### Mullvad accounts
+
+Add a Mullvad account by its 16-digit number, from Add a VPN (`i`, type
+`mullvad <account number>`) or `sudo vortix import mullvad <account number>`. Vortix registers
+this computer as one of the account's devices with a new WireGuard key, and adds a profile named
+`mullvad` on the fastest nearby server. It is a full WireGuard tunnel with Mullvad's DNS, so the
+kill switch, Security Guard, `up`, `down`, `status` and hooks work as for any WireGuard profile.
+Mullvad's own app is not needed.
+
+```bash
+sudo vortix up mullvad --server se-got     # the fastest server matching the place
+vortix list                                # the SERVER column shows the server in use
+```
+
+`--server` takes a hostname (`se-got-wg-001`), its start (`se`, `se-got`), a country
+(`Sweden`) or a city (`Gothenburg`). Vortix probes up to eight matching servers, one per city when
+they span several, and keeps the fastest for later connects. `list` and `list --json` (`server`)
+show the server with its city and country. Mullvad's server list is saved for a day; when
+Mullvad cannot be reached, the saved list is used at any age.
+
+Deleting the profile (with `sudo`) removes this computer from the account. DAITA, multihop,
+obfuscation, quantum-resistant tunnels, OpenVPN servers, port forwarding, creating or paying for
+an account, and per-app split tunnelling stay in Mullvad's own app.
 
 ## Connecting
 

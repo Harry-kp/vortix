@@ -47,9 +47,15 @@ pub(super) fn parse_relays(body: &[u8]) -> Result<Catalog, String> {
         .wireguard
         .relays
         .into_iter()
-        .filter(|relay| relay.active)
+        .filter(|relay| relay.active && fits_profile(relay))
         .filter_map(|relay| {
             let place = list.locations.get(&relay.location)?;
+            if [&place.country, &place.city]
+                .iter()
+                .any(|text| text.chars().any(char::is_control))
+            {
+                return None;
+            }
             Some(Relay {
                 hostname: relay.hostname,
                 country: place.country.clone(),
@@ -68,6 +74,30 @@ pub(super) fn parse_relays(body: &[u8]) -> Result<Catalog, String> {
         relays,
         dns: list.wireguard.ipv4_gateway,
     })
+}
+
+/// Every API value written into a profile has the shape it should, so a bad
+/// answer cannot add lines to the `WireGuard` file.
+fn fits_profile(relay: &RelayEntry) -> bool {
+    let key = &relay.public_key;
+    relay.ipv4_addr_in.parse::<std::net::Ipv4Addr>().is_ok()
+        && key.len() == 44
+        && key.ends_with('=')
+        && key
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '='))
+        && !relay.hostname.is_empty()
+        && relay
+            .hostname
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+fn is_address(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .chars()
+            .all(|c| c.is_ascii_hexdigit() || matches!(c, ':' | '.' | '/'))
 }
 
 /// `POST /auth/v1/token`.
@@ -104,12 +134,14 @@ pub(super) fn parse_device(body: &[u8]) -> Result<Device, String> {
         ipv6_address: String,
     }
     serde_json::from_slice::<Created>(body)
+        .ok()
+        .filter(|device| is_address(&device.ipv4_address) && is_address(&device.ipv6_address))
         .map(|device| Device {
             id: device.id,
             ipv4: device.ipv4_address,
             ipv6: device.ipv6_address,
         })
-        .map_err(|_| api_error(body))
+        .ok_or_else(|| api_error(body))
 }
 
 /// `DELETE /accounts/v1/devices/{id}`.
@@ -173,14 +205,16 @@ mod tests {
         "wireguard": {
             "relays": [
                 {"hostname": "se-got-wg-001", "location": "se-got", "active": true,
-                 "public_key": "c2Utc2VydmVyLWtleQ==", "ipv4_addr_in": "185.213.154.68",
+                 "public_key": "ofyfRvMPB0PPIGGItNL+5tNdvTKXuWye5CfjPgPNvQ8=", "ipv4_addr_in": "185.213.154.68",
                  "ipv6_addr_in": "2a03:1b20:5:f011::a01f", "weight": 100, "daita": true},
                 {"hostname": "de-fra-wg-002", "location": "de-fra", "active": false,
                  "public_key": "ZGUta2V5", "ipv4_addr_in": "193.27.14.1"},
                 {"hostname": "de-fra-wg-001", "location": "de-fra", "active": true,
-                 "public_key": "ZGUta2V5LTE=", "ipv4_addr_in": "193.27.14.2"},
+                 "public_key": "ZGUta2V5LTEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", "ipv4_addr_in": "193.27.14.2"},
                 {"hostname": "xx-nowhere-wg-001", "location": "xx-nowhere", "active": true,
-                 "public_key": "eHg=", "ipv4_addr_in": "10.0.0.1"}
+                 "public_key": "eHgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", "ipv4_addr_in": "10.0.0.1"},
+                {"hostname": "se-got-wg-009", "location": "se-got", "active": true,
+                 "public_key": "bad\n[Interface]", "ipv4_addr_in": "185.213.154.69"}
             ],
             "port_ranges": [[51820, 51820]],
             "ipv4_gateway": "10.64.0.1",
@@ -236,6 +270,10 @@ mod tests {
             ),
             ("d1", "10.68.1.2/32", "fc00:bbbb:bbbb:bb01::1:2/128")
         );
+        assert!(parse_device(
+            br#"{"id": "d1", "ipv4_address": "10.68.1.2/32\nPostUp = id", "ipv6_address": "fc00::2/128"}"#
+        )
+        .is_err());
         assert_eq!(
             parse_token(br#"{"access_token": "t0k", "expiry": "2999-01-01T00:00:00Z"}"#),
             Ok("t0k".into())

@@ -182,6 +182,17 @@ Each network's daemon log is `/var/lib/vortix/netbird/<id>/netbird.log` (root on
   the last line of its log (the Logs panel's tunnel view shows the rest). A busy WireGuard
   port (51820) or another VPN holding the interface are common causes.
 
+## Mullvad
+
+- `Mullvad does not know this account number`: check the number at mullvad.net; spaces between
+  the groups of four are fine.
+- `this Mullvad account already has its maximum of devices`: remove a device at
+  mullvad.net/account (Devices), then add the account again.
+- `Mullvad has no server matching '…'`: use a hostname, its start (`se`, `se-got`), a country or
+  a city as Mullvad names it, in English.
+- `could not reach api.mullvad.net`: Mullvad's API did not answer. Adding an account needs it;
+  choosing a server falls back to the saved list.
+
 ## DNS
 
 **Names do not resolve, or DNS shows `Unverified`.** The tunnel's resolvers could not be

@@ -147,6 +147,7 @@ pub(super) fn handle_up(
     profile: Option<&str>,
     timeout_secs: Option<u64>,
     yes: bool,
+    server: Option<&str>,
     config: &AppConfig,
     config_dir: &Path,
     mode: OutputMode,
@@ -199,6 +200,22 @@ pub(super) fn handle_up(
         );
     }
     exit_if_missing_dependencies(mode, "up", &target);
+    if let Some(query) = server {
+        match crate::provider::choose_server(&target.config_path, query) {
+            Ok(chosen) if mode == OutputMode::Human => println!("Server: {chosen}"),
+            Ok(_) => {}
+            Err(message) => print_error_and_exit(
+                mode,
+                "up",
+                CliError {
+                    code: "server_not_chosen",
+                    message,
+                    hint: None,
+                },
+                ExitCode::GeneralError,
+            ),
+        }
+    }
     let engine_config = timeout_secs.map(|secs| config.with_connect_budget(target.protocol, secs));
     let timeout_secs = connect_operation_timeout_secs(timeout_secs, target.protocol, config);
     let protocol = target.protocol.to_string();

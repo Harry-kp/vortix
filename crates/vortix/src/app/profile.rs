@@ -227,6 +227,21 @@ impl App {
                     },
                 );
             }
+            Ok(ImportTarget::Account(driver, account)) => {
+                let tx = self.runtime.cmd_tx.clone();
+                self.show_toast(
+                    format!("Adding the {} account…", driver.name()),
+                    ToastType::Info,
+                );
+                std::thread::spawn(move || match crate::provider::add(driver, &account) {
+                    Ok(path) => {
+                        let _ = tx.send(Message::Import(path.to_string_lossy().to_string()));
+                    }
+                    Err(error) => {
+                        let _ = tx.send(Message::Toast(error, ToastType::Error));
+                    }
+                });
+            }
             Ok(ImportTarget::File(path)) => {
                 last_imported_name = self.import_single_file(&path);
                 should_close_overlay = last_imported_name.is_some();
