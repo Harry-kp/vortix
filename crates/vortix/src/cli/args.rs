@@ -66,12 +66,16 @@ NetBird: `netbird` joins the network of the NetBird app on this computer
 signs in on first connect. /var/lib/netbird moves the NetBird app's network,
 device and login to Vortix.
 
+Mullvad: `mullvad <account number>` registers this computer with the account
+and adds a profile on the nearest server.
+
 EXAMPLES:
     vortix import ./work.conf             Import a WireGuard profile
     vortix import ./configs/              Bulk import from directory
     vortix import https://example.com/vpn.conf
     sudo vortix import netbird            Join NetBird (or netbird <server URL>)
-    sudo vortix import /var/lib/netbird   Move from the NetBird app";
+    sudo vortix import /var/lib/netbird   Move from the NetBird app
+    sudo vortix import mullvad 1234 5678 9012 3456   Add a Mullvad account";
 
 /// Available CLI commands.
 #[derive(Subcommand, Debug)]
@@ -233,7 +237,7 @@ pub enum Commands {
     /// Import VPN profile(s) from a file, directory, or URL
     #[command(long_about = IMPORT_HELP)]
     Import {
-        /// A .conf, .ovpn or .netbird file, a directory, an http(s) URL, or netbird
+        /// A .conf, .ovpn or .netbird file, a directory, an http(s) URL, or netbird, or mullvad <account number>
         #[arg(value_hint = ValueHint::AnyPath, required = true, num_args = 1..)]
         file: Vec<String>,
     },
@@ -418,6 +422,7 @@ pub fn import_input(words: &[String]) -> Option<String> {
         [first, server] if first.eq_ignore_ascii_case("netbird") && !server.trim().is_empty() => {
             Some(format!("{first} {server}"))
         }
+        [first, _, ..] if first.eq_ignore_ascii_case("mullvad") => Some(words.join(" ")),
         _ => None,
     }
 }
@@ -474,6 +479,16 @@ mod tests {
         assert_eq!(
             super::import_input(&file).as_deref(),
             Some("netbird https://nb.example.com")
+        );
+        let account = parse(&[
+            "vortix", "import", "mullvad", "1111", "2222", "3333", "4444",
+        ]);
+        let Some(Commands::Import { file }) = account.command else {
+            panic!("expected Import");
+        };
+        assert_eq!(
+            super::import_input(&file).as_deref(),
+            Some("mullvad 1111 2222 3333 4444")
         );
         let two_files = parse(&["vortix", "import", "a.conf", "b.conf", "c.conf"]);
         let Some(Commands::Import { file }) = two_files.command else {
