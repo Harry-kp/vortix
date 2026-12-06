@@ -57,8 +57,8 @@ Reporters are credited in the release notes unless they prefer not to be.
   of the log. A click on an `https://` link shown in the dashboard opens it the same way, as
   you and without a shell; with no desktop (over SSH, or Linux with no display) it is copied
   instead.
-- **Mullvad.** The account number is a credential: it reaches Mullvad only on `curl`'s standard
-  input, is kept owner-only in `~/.config/vortix/providers/` to remove the device again when the
+- **Mullvad.** The account number is a credential: it is sent only to Mullvad's API over HTTPS
+  from inside Vortix (never on a command line), is kept owner-only in `~/.config/vortix/providers/` to remove the device again when the
   profile is deleted, and stays out of logs and JSON. The device's WireGuard private key is made by
   `wg genkey` and lives only in the owner-only profile. Server keys, addresses and names from
   Mullvad's API are checked for their expected shape before they are written into a profile.

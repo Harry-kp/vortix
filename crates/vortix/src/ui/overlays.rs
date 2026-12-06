@@ -1051,6 +1051,7 @@ pub mod help {
                 ("PgUp/PgDn", "Page up / down"),
                 ("c / Enter", "Connect / disconnect focused row"),
                 ("R", "Rename profile"),
+                ("S", "Choose server (Mullvad)"),
                 ("v", "View config"),
                 ("s", "Cycle sort order"),
                 ("a", "Manage auth (OpenVPN)"),
@@ -1969,6 +1970,152 @@ pub mod rename {
             Paragraph::new(Line::from(spans)).alignment(ratatui::layout::Alignment::Left),
             inner,
         );
+    }
+}
+pub mod servers {
+    use crate::provider::{self, Place, ProviderDriver};
+    use crate::ui::{helpers, theme};
+    use ratatui::{
+        layout::Rect,
+        style::{Modifier, Style},
+        text::{Line, Span},
+        widgets::{Block, Borders, Paragraph},
+        Frame,
+    };
+
+    /// The server picker: a filter field over Fastest, recent places, and
+    /// every country followed by its cities.
+    pub fn render(
+        frame: &mut Frame,
+        driver: ProviderDriver,
+        places: &[Place],
+        filter: &str,
+        cursor: usize,
+        selected: usize,
+    ) {
+        let area = helpers::centered_rect_fixed(48, 20, frame.area());
+        helpers::clear_area(frame, area);
+        let accent = theme::current().accent_primary;
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(accent))
+            .title(Span::styled(
+                format!(" {} servers ", driver.name()),
+                Style::default().fg(accent).add_modifier(Modifier::BOLD),
+            ))
+            .title_bottom(helpers::dialog_hints(
+                " [Enter] Connect  [↑/↓] Move  [Esc] Close ",
+                area.width,
+            ));
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+
+        let field = Rect { height: 1, ..inner };
+        let (before, cursor_char, after) =
+            helpers::text_window(filter, cursor, usize::from(inner.width.saturating_sub(3)));
+        let mut spans = vec![Span::styled("> ", Style::default().fg(accent))];
+        spans.extend(helpers::text_entry_spans(before, cursor_char, after));
+        frame.render_widget(Paragraph::new(Line::from(spans)), field);
+
+        let list = Rect {
+            y: inner.y + 2,
+            height: inner.height.saturating_sub(2),
+            ..inner
+        };
+        let rows = provider::filtered(places, filter);
+        let lines: Vec<Line> = if places.is_empty() {
+            vec![Line::styled(
+                "Loading the server list…",
+                Style::default().fg(theme::current().text_secondary),
+            )]
+        } else if rows.is_empty() {
+            vec![Line::styled(
+                "No country or city matches",
+                Style::default().fg(theme::current().text_secondary),
+            )]
+        } else {
+            rows.iter()
+                .enumerate()
+                .map(|(index, row)| {
+                    let style = if index == selected {
+                        Style::default()
+                            .bg(theme::current().row_selected_bg)
+                            .fg(theme::current().row_selected_fg)
+                    } else if row.label.starts_with(' ') {
+                        Style::default().fg(theme::current().text_secondary)
+                    } else {
+                        Style::default().fg(theme::current().text_primary)
+                    };
+                    Line::styled(row.label.clone(), style)
+                })
+                .collect()
+        };
+        let position = selected.saturating_sub(usize::from(list.height.saturating_sub(1)));
+        helpers::render_scrolled(frame, area, list, &lines, Some(position));
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use ratatui::{backend::TestBackend, Terminal};
+
+        fn place(label: &str, query: &str) -> Place {
+            Place {
+                label: label.into(),
+                query: query.into(),
+            }
+        }
+
+        fn screen(places: &[Place], filter: &str, selected: usize) -> String {
+            let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+            terminal
+                .draw(|frame| {
+                    render(
+                        frame,
+                        ProviderDriver::Mullvad,
+                        places,
+                        filter,
+                        filter.len(),
+                        selected,
+                    );
+                })
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            (0..buffer.area.height)
+                .map(|y| {
+                    (0..buffer.area.width)
+                        .map(|x| buffer[(x, y)].symbol())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        }
+
+        /// At 80x24 the picker shows Fastest, the recent places and the
+        /// countries without clipping, and follows the selection down.
+        #[test]
+        fn the_picker_fits_80x24_and_keeps_the_selection_in_view() {
+            let mut places = vec![place("Fastest", ""), place("Recent: Gothenburg", "se-got")];
+            for index in 0..40 {
+                places.push(place(&format!("Country {index:02}"), &format!("c{index}")));
+            }
+            let top = screen(&places, "", 0);
+            for text in [
+                "Mullvad servers",
+                "Fastest",
+                "Recent: Gothenburg",
+                "Country 00",
+                "[Enter] Connect",
+            ] {
+                assert!(top.contains(text), "missing {text}:\n{top}");
+            }
+            let down = screen(&places, "", 41);
+            assert!(down.contains("Country 39"), "{down}");
+            assert!(!down.contains("Fastest"), "{down}");
+            let none = screen(&places, "atlantis", 0);
+            assert!(none.contains("No country or city matches"), "{none}");
+            assert!(screen(&[], "", 0).contains("Loading the server list…"));
+        }
     }
 }
 pub mod search {

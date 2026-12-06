@@ -5,7 +5,6 @@
 
 mod mullvad;
 
-use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -174,54 +173,58 @@ pub fn wireguard_config(
     )
 }
 
-/// One HTTPS request through `curl`, with every option (the account number,
-/// the token) on its stdin so none shows in the process list. Returns the
-/// status and the body.
-fn request(
-    method: &str,
+/// The client for every provider call: errors come back as their status and
+/// body, since a provider explains a refusal in the body.
+fn agent() -> &'static ureq::Agent {
+    static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
+    AGENT.get_or_init(|| {
+        ureq::config::Config::builder()
+            .http_status_as_error(false)
+            .timeout_global(Some(std::time::Duration::from_secs(
+                crate::constants::HTTP_TIMEOUT_SECS,
+            )))
+            .build()
+            .new_agent()
+    })
+}
+
+/// The status and body of a finished request, or why it never finished.
+fn reply(
     url: &str,
-    bearer: Option<&str>,
-    body: Option<&str>,
+    response: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
 ) -> Result<(u16, Vec<u8>), String> {
-    let quote = |text: &str| format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""));
-    let mut config = format!(
-        "silent\nshow-error\nmax-time = {}\nrequest = {}\nurl = {}\nwrite-out = \"\\n%{{http_code}}\"\n",
-        crate::constants::HTTP_TIMEOUT_SECS,
-        quote(method),
-        quote(url),
-    );
+    let unreachable = |error: ureq::Error| {
+        format!(
+            "could not reach {}: {error}",
+            url.split('/').nth(2).unwrap_or(url)
+        )
+    };
+    let mut response = response.map_err(unreachable)?;
+    let status = response.status().as_u16();
+    let body = response.body_mut().read_to_vec().map_err(unreachable)?;
+    Ok((status, body))
+}
+
+fn get(url: &str) -> Result<(u16, Vec<u8>), String> {
+    reply(url, agent().get(url).call())
+}
+
+fn post(url: &str, bearer: Option<&str>, json: &str) -> Result<(u16, Vec<u8>), String> {
+    let mut request = agent().post(url).header("Content-Type", "application/json");
     if let Some(token) = bearer {
-        let _ = writeln!(
-            config,
-            "header = {}",
-            quote(&format!("Authorization: Bearer {token}"))
-        );
+        request = request.header("Authorization", format!("Bearer {token}"));
     }
-    if let Some(body) = body {
-        config.push_str("header = \"Content-Type: application/json\"\n");
-        let _ = writeln!(config, "data-binary = {}", quote(body));
-    }
-    let spec = crate::process::CommandSpec::oneshot("curl", vec!["--config".into(), "-".into()])
-        .stdin(config.into_bytes())
-        .timeout(std::time::Duration::from_secs(
-            crate::constants::HTTP_TIMEOUT_SECS + 5,
-        ));
-    let output =
-        crate::process::run(spec).map_err(|error| format!("curl could not run: {error}"))?;
-    if !output.success() {
-        return Err(format!(
-            "could not reach {}: {}",
-            url.split('/').nth(2).unwrap_or(url),
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-    let text = output.stdout;
-    let split = text.iter().rposition(|byte| *byte == b'\n').unwrap_or(0);
-    let status = String::from_utf8_lossy(&text[split..])
-        .trim()
-        .parse()
-        .unwrap_or(0);
-    Ok((status, text[..split].to_vec()))
+    reply(url, request.send(json))
+}
+
+fn delete(url: &str, bearer: &str) -> Result<(u16, Vec<u8>), String> {
+    reply(
+        url,
+        agent()
+            .delete(url)
+            .header("Authorization", format!("Bearer {bearer}"))
+            .call(),
+    )
 }
 
 fn state_dir() -> Result<PathBuf, String> {
@@ -234,7 +237,7 @@ fn token(driver: ProviderDriver, account: &str) -> Result<String, String> {
     match driver {
         ProviderDriver::Mullvad => {
             let (url, body) = mullvad::token_request(account);
-            let (_, reply) = request("POST", &url, None, Some(&body))?;
+            let (_, reply) = post(&url, None, &body)?;
             mullvad::parse_token(&reply)
         }
     }
@@ -243,51 +246,165 @@ fn token(driver: ProviderDriver, account: &str) -> Result<String, String> {
 /// A saved server catalog older than this is fetched again.
 const CATALOG_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
 
-/// The server catalog and how old it is: the saved copy while it is under a
-/// day old and `refresh` is false, else fresh from the provider, else the saved
-/// copy at any age when the provider cannot be reached.
-pub fn catalog(
-    driver: ProviderDriver,
-    refresh: bool,
-) -> Result<(Catalog, std::time::Duration), String> {
-    let parse = |body: &[u8]| match driver {
-        ProviderDriver::Mullvad => mullvad::parse_relays(body),
-    };
-    let saved = state_dir()?.join(format!("{}-servers.json", driver.slug()));
-    let age = std::fs::metadata(&saved)
-        .and_then(|meta| meta.modified())
-        .ok()
-        .and_then(|time| time.elapsed().ok());
-    let from_disk = || {
-        std::fs::read(&saved)
-            .ok()
-            .and_then(|body| parse(&body).ok())
-    };
-    if !refresh && age.is_some_and(|age| age < CATALOG_MAX_AGE) {
-        if let Some(catalog) = from_disk() {
-            return Ok((catalog, age.unwrap_or_default()));
+/// The server catalog: the copy saved here while it is under a day old, else
+/// fresh from the provider, else the saved copy at any age when the provider
+/// cannot be reached.
+pub fn catalog(driver: ProviderDriver) -> Result<Catalog, String> {
+    let saved = catalog_path(driver)?;
+    if let Some((catalog, age)) = saved_catalog(driver) {
+        if age < CATALOG_MAX_AGE {
+            return Ok(catalog);
         }
     }
     let url = match driver {
         ProviderDriver::Mullvad => format!("{}/app/v1/relays", mullvad::API),
     };
-    match request("GET", &url, None, None).and_then(|(_, body)| Ok((parse(&body)?, body))) {
+    match get(&url).and_then(|(_, body)| Ok((parse_catalog(driver, &body)?, body))) {
         Ok((catalog, body)) => {
             if let Err(error) = crate::config::profile_store::write_atomic(&saved, &body) {
                 tracing::warn!(%error, "could not save the server list");
             }
-            Ok((catalog, std::time::Duration::ZERO))
+            Ok(catalog)
         }
-        Err(error) => from_disk()
-            .map(|catalog| (catalog, age.unwrap_or_default()))
+        Err(error) => saved_catalog(driver)
+            .map(|(catalog, _)| catalog)
             .ok_or(error),
     }
+}
+
+fn parse_catalog(driver: ProviderDriver, body: &[u8]) -> Result<Catalog, String> {
+    match driver {
+        ProviderDriver::Mullvad => mullvad::parse_relays(body),
+    }
+}
+
+fn catalog_path(driver: ProviderDriver) -> Result<PathBuf, String> {
+    Ok(state_dir()?.join(format!("{}-servers.json", driver.slug())))
+}
+
+/// The server catalog saved here and its age, without calling the provider.
+#[must_use]
+pub fn saved_catalog(driver: ProviderDriver) -> Option<(Catalog, std::time::Duration)> {
+    let saved = catalog_path(driver).ok()?;
+    let age = std::fs::metadata(&saved)
+        .ok()?
+        .modified()
+        .ok()?
+        .elapsed()
+        .ok()?;
+    let catalog = parse_catalog(driver, &std::fs::read(&saved).ok()?).ok()?;
+    Some((catalog, age))
+}
+
+/// How many recent choices the server picker offers.
+const RECENT: usize = 3;
+
+fn recent_path(driver: ProviderDriver) -> Result<PathBuf, String> {
+    Ok(state_dir()?.join(format!("{}-recent", driver.slug())))
+}
+
+/// The places chosen last, newest first.
+#[must_use]
+pub fn recent(driver: ProviderDriver) -> Vec<String> {
+    recent_path(driver)
+        .ok()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .map(|text| text.lines().map(str::to_string).collect())
+        .unwrap_or_default()
+}
+
+fn remember(driver: ProviderDriver, query: &str) {
+    let mut list = recent(driver);
+    list.retain(|place| place != query);
+    list.insert(0, query.to_string());
+    list.truncate(RECENT);
+    let saved = recent_path(driver).and_then(|path| {
+        crate::config::profile_store::write_atomic(
+            &path,
+            format!("{}\n", list.join("\n")).as_bytes(),
+        )
+        .map_err(|error| error.to_string())
+    });
+    if let Err(error) = saved {
+        tracing::warn!(%error, "could not save the recent server choice");
+    }
+}
+
+/// One row of the server picker: what it shows, and the place (as `--server`
+/// takes it) it connects to; an empty place means the fastest of all.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    pub label: String,
+    pub query: String,
+}
+
+/// The server picker's rows: Fastest, the recent choices, then every country
+/// followed by its cities.
+#[must_use]
+pub fn places(catalog: &Catalog, recent: &[String]) -> Vec<Place> {
+    let mut all: Vec<Place> = Vec::new();
+    for relay in &catalog.relays {
+        let mut parts = relay.hostname.splitn(3, '-');
+        let (Some(country), Some(city)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        for place in [
+            Place {
+                label: relay.country.clone(),
+                query: country.to_string(),
+            },
+            Place {
+                label: format!("  {}", relay.city),
+                query: format!("{country}-{city}"),
+            },
+        ] {
+            if !all.contains(&place) {
+                all.push(place);
+            }
+        }
+    }
+    let mut rows = vec![Place {
+        label: "Fastest".into(),
+        query: String::new(),
+    }];
+    rows.extend(recent.iter().filter_map(|query| {
+        let place = all.iter().find(|place| &place.query == query)?;
+        Some(Place {
+            label: format!("Recent: {}", place.label.trim()),
+            query: query.clone(),
+        })
+    }));
+    rows.extend(all);
+    rows
+}
+
+/// The rows whose label contains `filter`, ignoring case; a matching city
+/// keeps its country above it.
+#[must_use]
+pub fn filtered<'a>(rows: &'a [Place], filter: &str) -> Vec<&'a Place> {
+    let filter = filter.trim().to_lowercase();
+    let mut shown: Vec<&Place> = Vec::new();
+    let mut country: Option<&Place> = None;
+    for row in rows {
+        let city = row.label.starts_with(' ');
+        if !city {
+            country = Some(row);
+        }
+        if !row.label.to_lowercase().contains(&filter) {
+            continue;
+        }
+        if let Some(parent) = country.filter(|parent| city && !shown.contains(parent)) {
+            shown.push(parent);
+        }
+        shown.push(row);
+    }
+    shown
 }
 
 /// Where this computer is, by the provider's own lookup.
 fn position(driver: ProviderDriver) -> Option<(f64, f64)> {
     match driver {
-        ProviderDriver::Mullvad => request("GET", mullvad::WHERE_AM_I, None, None)
+        ProviderDriver::Mullvad => get(mullvad::WHERE_AM_I)
             .ok()
             .and_then(|(_, body)| mullvad::parse_position(&body)),
     }
@@ -337,13 +454,19 @@ pub fn set_server(config_path: &Path, relay: &Relay) -> Result<(), String> {
         .map_err(|error| format!("cannot save the server choice: {error}"))
 }
 
-/// Move a provider profile to the fastest server matching `query`.
+/// Move a provider profile to the fastest server matching `query`, or of all
+/// when it is empty.
 /// Returns the chosen server's line, e.g. `se-got-wg-001 (Gothenburg, Sweden)`.
 pub fn choose_server(config_path: &Path, query: &str) -> Result<String, String> {
     let (driver, _) = device_of(config_path)
         .ok_or("--server works only on a provider profile such as Mullvad")?;
-    let (catalog, _) = catalog(driver, false)?;
-    let found = matching(&catalog, query);
+    let catalog = catalog(driver)?;
+    let query = query.trim();
+    let found = if query.is_empty() {
+        catalog.relays.iter().collect()
+    } else {
+        matching(&catalog, query)
+    };
     if found.is_empty() {
         return Err(format!(
             "{} has no server matching '{query}'; try a country, a city or a hostname",
@@ -352,6 +475,9 @@ pub fn choose_server(config_path: &Path, query: &str) -> Result<String, String> 
     }
     let relay = fastest(&found, position(driver)).ok_or("no server answered")?;
     set_server(config_path, relay)?;
+    if !query.is_empty() {
+        remember(driver, query);
+    }
     Ok(server_line(relay)
         .trim_start_matches("# Server: ")
         .to_string())
@@ -371,7 +497,7 @@ pub fn server_of(config_path: &Path) -> Option<String> {
 /// Register this computer with `account` and write its profile, on the fastest
 /// nearby server, where imports are staged. Returns the staged file.
 pub fn add(driver: ProviderDriver, account: &str) -> Result<PathBuf, String> {
-    let (catalog, _) = catalog(driver, true)?;
+    let catalog = catalog(driver)?;
     let every: Vec<&Relay> = catalog.relays.iter().collect();
     let relay = fastest(&every, position(driver))
         .ok_or_else(|| format!("{} lists no servers right now", driver.name()))?
@@ -381,7 +507,7 @@ pub fn add(driver: ProviderDriver, account: &str) -> Result<PathBuf, String> {
     let device = match driver {
         ProviderDriver::Mullvad => {
             let (url, body) = mullvad::device_request(&public_key);
-            let (_, reply) = request("POST", &url, Some(&token), Some(&body))?;
+            let (_, reply) = post(&url, Some(&token), &body)?;
             mullvad::parse_device(&reply)?
         }
     };
@@ -429,9 +555,7 @@ pub fn release(driver: ProviderDriver, device: &str) -> Result<(), String> {
     })?;
     let token = token(driver, account.trim())?;
     let status = match driver {
-        ProviderDriver::Mullvad => {
-            request("DELETE", &mullvad::device_url(device), Some(&token), None)?.0
-        }
+        ProviderDriver::Mullvad => delete(&mullvad::device_url(device), &token)?.0,
     };
     // Already gone counts as removed.
     if !(status == 204 || status == 404) {
@@ -507,6 +631,42 @@ mod tests {
         assert_eq!(names("berlin"), ["de-ber-wg-001"]);
         assert_eq!(names("Sweden"), ["se-got-wg-001"]);
         assert!(names("s").is_empty());
+    }
+
+    #[test]
+    fn the_picker_lists_fastest_recent_then_countries_with_their_cities() {
+        let mut berlin = relay("de-ber-wg-001", 0.0, 0.0);
+        berlin.country = "Germany".into();
+        berlin.city = "Berlin".into();
+        let catalog = Catalog {
+            relays: vec![
+                berlin,
+                relay("se-got-wg-001", 0.0, 0.0),
+                relay("se-got-wg-002", 0.0, 0.0),
+            ],
+            dns: "10.64.0.1".into(),
+        };
+        let rows = places(&catalog, &["se-got".into(), "gone".into()]);
+        let shown: Vec<(&str, &str)> = rows
+            .iter()
+            .map(|row| (row.label.as_str(), row.query.as_str()))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("Fastest", ""),
+                ("Recent: Gothenburg", "se-got"),
+                ("Germany", "de"),
+                ("  Berlin", "de-ber"),
+                ("Sweden", "se"),
+                ("  Gothenburg", "se-got"),
+            ]
+        );
+        let found: Vec<&str> = filtered(&rows, "BER")
+            .iter()
+            .map(|row| row.label.as_str())
+            .collect();
+        assert_eq!(found, ["Germany", "  Berlin"]);
     }
 
     #[test]

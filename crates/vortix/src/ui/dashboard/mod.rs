@@ -224,6 +224,20 @@ fn render_overlays(frame: &mut Frame, app: &mut App) {
             new_name, cursor, ..
         } => super::overlays::rename::render(frame, new_name, *cursor),
         InputMode::Help { scroll, tab } => super::overlays::help::render(frame, *scroll, *tab),
+        InputMode::ServerPicker {
+            driver,
+            filter,
+            cursor,
+            selected,
+            ..
+        } => super::overlays::servers::render(
+            frame,
+            *driver,
+            &app.server_places,
+            filter,
+            *cursor,
+            *selected,
+        ),
         InputMode::Search { query, cursor, .. } => {
             super::overlays::search::render(frame, app, query, *cursor, app.runtime.profiles.len());
         }

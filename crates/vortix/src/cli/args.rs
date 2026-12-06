@@ -243,7 +243,7 @@ pub enum Commands {
     /// Import VPN profile(s) from a file, directory, or URL
     #[command(long_about = IMPORT_HELP)]
     Import {
-        /// A .conf, .ovpn or .netbird file, a directory, an http(s) URL, or netbird, or mullvad <account number>
+        /// A .conf, .ovpn or .netbird file, a directory, an http(s) URL, netbird, or mullvad and an account number
         #[arg(value_hint = ValueHint::AnyPath, required = true, num_args = 1..)]
         file: Vec<String>,
     },

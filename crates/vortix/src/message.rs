@@ -185,6 +185,15 @@ pub enum Message {
     OpenRename,
     /// Open profile search/filter overlay
     OpenSearch,
+    /// Open the server picker for the selected provider profile
+    OpenServerPicker,
+    /// The server list for the open picker arrived
+    ServerPlaces(Result<Vec<crate::provider::Place>, String>),
+    /// A server was chosen for a provider profile: its line, or why not
+    ServerChosen {
+        profile_id: crate::profile::ProfileId,
+        result: Result<String, String>,
+    },
     /// Open the help overlay
     OpenHelp,
     /// Cycle the Logs panel: All → Errors → Warn → Info → each `OpenVPN` log → All
@@ -254,6 +263,11 @@ pub fn get_single_actions(focused_panel: &FocusedPanel) -> Vec<ActionMenuItem> {
                 key: "R",
                 label: "Rename profile",
                 message: Message::OpenRename,
+            });
+            actions.push(ActionMenuItem {
+                key: "S",
+                label: "Choose server (Mullvad)",
+                message: Message::OpenServerPicker,
             });
         }
         FocusedPanel::Logs => {

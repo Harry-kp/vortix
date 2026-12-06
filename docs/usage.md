@@ -40,6 +40,7 @@ with code 4 and "Another Vortix process is managing VPN state". Quit the dashboa
 | `z` | Zoom the focused panel |
 | `f` | Flip Details to the focused tunnel's routes and peers, Security to why its verdict says that, or Throughput to the apps using each tunnel ([Flip side](#flip-side)); in the Logs panel, cycle the source |
 | `x` / `b` | Action menu / bulk actions |
+| `S` | Choose the focused Mullvad profile's server ([Mullvad accounts](#mullvad-accounts)) |
 | `R` / `v` / `Del` | Rename / view config (keys, passwords and inline OpenVPN secrets masked; a NetBird profile adds its client's settings from the server) / delete the focused profile |
 | `a` / `A` | Save / clear OpenVPN credentials |
 | `s` / `/` / `p` | Sort / search / switch theme |
@@ -232,6 +233,10 @@ this computer as one of the account's devices with a new WireGuard key, and adds
 `mullvad` on the fastest nearby server. It is a full WireGuard tunnel with Mullvad's DNS, so the
 kill switch, Security Guard, `up`, `down`, `status` and hooks work as for any WireGuard profile.
 Mullvad's own app is not needed.
+
+In the dashboard, `S` on the profile opens its servers: Fastest, your last three choices, then
+every country followed by its cities. Type to filter; `Enter` connects through the fastest
+server there, reconnecting if the profile is up. From the CLI:
 
 ```bash
 sudo vortix up mullvad --server se-got     # the fastest server matching the place
