@@ -1,8 +1,8 @@
 # Contributing to Vortix
 
-Thanks for your interest in contributing! 🎉
+Bug reports, Linux testing, docs and fixes are all welcome. This page covers how to build, test and send a change.
 
-## Quick Start
+## Quick start
 
 ```bash
 git clone https://github.com/Harry-kp/vortix.git
@@ -10,15 +10,15 @@ cd vortix
 cargo build -p vortix && sudo ./target/debug/vortix
 ```
 
-## Ways to Contribute
+## Ways to contribute
 
-- 🐛 **Report bugs** — Open an issue with steps to reproduce
-- 💡 **Suggest features** — Check the [project board](https://github.com/users/Harry-kp/projects/6) first, then open an issue
-- 📖 **Improve docs** — README, code comments, examples
-- 🧪 **Add tests** — Unit tests, integration tests
-- 🐧 **Linux support** — Test and fix Linux distro differences
+- **Report bugs** — Open an issue with steps to reproduce
+- **Suggest features** — Check the [project board](https://github.com/users/Harry-kp/projects/6) first, then open an issue
+- **Improve docs** — README, code comments, examples
+- **Add tests** — Unit tests, integration tests
+- **Linux support** — Test and fix Linux distro differences
 
-## Linux Help Wanted
+## Linux help wanted
 
 Vortix is developed primarily on macOS, so Linux users can have outsized impact.
 
@@ -30,7 +30,7 @@ Ways Linux contributors can help:
 
 If you regularly use Vortix on Linux and want to help more deeply, start in the [Linux tester discussion](https://github.com/Harry-kp/vortix/discussions/184) with your distro and what you are willing to test.
 
-## Before You Open a Pull Request
+## Before you open a pull request
 
 **For anything bigger than a small fix, open an issue first** and wait for a reply, so neither
 of us spends time on a change that will not land.
@@ -41,7 +41,7 @@ Pull requests I will close:
 - Reformatting or renaming in files the change does not otherwise touch
 - A behaviour change or bug fix with no test that fails without it
 
-## Development Workflow
+## Development workflow
 
 1. Fork the repo and branch from `main`.
 2. Build and run as your user; only the binary needs root:
@@ -78,6 +78,6 @@ ideas with GitHub's close reasons, not labels.
 | `good first issue` | Small and well scoped for a newcomer |
 | `release`, `dependencies` | Set by release-plz and Dependabot |
 
-## Questions?
+## Questions
 
 Open a [discussion](https://github.com/Harry-kp/vortix/discussions) or reach out on [Twitter/X](https://twitter.com/harrykp007).
