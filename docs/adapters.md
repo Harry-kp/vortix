@@ -4,7 +4,10 @@ Vortix is one interface for the VPNs people actually use, whatever they call the
 OpenVPN, NetBird, Mullvad, and others as users ask for them. Users never pick a protocol; they
 add a connection and use it. Behind each connection sits an adapter. This page is the contract
 every adapter follows. It describes the target design; today the adapters are WireGuard and
-OpenVPN, which read profile files, and NetBird, whose `.netbird` profile names a network.
+OpenVPN, which read profile files, NetBird, whose `.netbird` profile names a network, and
+Mullvad, a provider account (`provider/`, one driver file per company, `provider/mullvad.rs`)
+whose profile is a WireGuard file Vortix writes from the account, its device key and the chosen
+server.
 
 ## The fixed experience
 

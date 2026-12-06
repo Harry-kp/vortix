@@ -21,6 +21,7 @@ Every file Vortix writes there is owned by you and private, including under `sud
 ├── run/               OpenVPN runtime files and each profile's daemon log (<profile-id>.log)
 ├── tmp/               WireGuard configs staged for wg-quick, removed on disconnect
 ├── downloads/         URL imports while they are being imported
+├── providers/         provider accounts: each device's account number, the saved server list, recent server choices
 ├── sessions/          session event journals (JSONL)
 ├── logs/              application logs
 ├── config.toml        optional: appearance, timing, retries, logs, probes

@@ -277,6 +277,41 @@ impl App {
                     };
                 }
             }
+            InputMode::ServerPicker {
+                profile_id,
+                driver,
+                mut filter,
+                mut cursor,
+                mut selected,
+            } => {
+                let shown = crate::provider::filtered(&self.server_places, &filter).len();
+                match key.code {
+                    KeyCode::Esc => self.input_mode = InputMode::Normal,
+                    KeyCode::Up => selected = selected.saturating_sub(1),
+                    KeyCode::Down => selected = (selected + 1).min(shown.saturating_sub(1)),
+                    KeyCode::Enter => {
+                        let place = crate::provider::filtered(&self.server_places, &filter)
+                            .get(selected)
+                            .map(|place| place.query.clone());
+                        if let Some(place) = place {
+                            self.choose_server(profile_id.clone(), &place);
+                        }
+                    }
+                    _ => {
+                        Self::handle_text_field_input(key, &mut filter, &mut cursor);
+                        selected = 0;
+                    }
+                }
+                if let InputMode::ServerPicker { .. } = self.input_mode {
+                    self.input_mode = InputMode::ServerPicker {
+                        profile_id,
+                        driver,
+                        filter,
+                        cursor,
+                        selected,
+                    };
+                }
+            }
             InputMode::Search {
                 mut query,
                 mut cursor,
@@ -945,6 +980,7 @@ impl crate::app::App {
                 KeyCode::Char('a') => self.handle_message(Message::ManageAuth),
                 KeyCode::Char('A') => self.handle_message(Message::ClearAuth),
                 KeyCode::Char('R') => self.handle_message(Message::OpenRename),
+                KeyCode::Char('S') => self.handle_message(Message::OpenServerPicker),
                 _ => {}
             },
             FocusedPanel::Logs => {

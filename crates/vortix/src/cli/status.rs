@@ -27,6 +27,8 @@ pub struct SessionStatus {
     pub protocol: Option<String>,
     pub uptime_secs: Option<u64>,
     pub server: Option<String>,
+    /// A provider profile's server with its place, e.g. `se-got-wg-001 (Gothenburg, Sweden)`.
+    pub provider_server: Option<String>,
     pub interface: Option<String>,
     pub internal_ip: Option<String>,
     pub download_bytes: Option<String>,
@@ -147,6 +149,7 @@ fn session_status(
         protocol: proto.map(|p| format!("{p}")),
         uptime_secs: session.started_at.and_then(uptime),
         server: nonempty(&session.details.endpoint),
+        provider_server: profile.and_then(|p| crate::provider::server_of(&p.config_path)),
         interface: nonempty(&session.details.interface),
         internal_ip: nonempty(&session.details.internal_ip),
         download_bytes: nonempty(&session.details.transfer_rx),
@@ -360,6 +363,7 @@ fn status_data(snap: &StatusSnapshot) -> StatusData {
         uptime_secs: session.uptime_secs,
         health: session.health.as_ref().map(connection_health_entry),
         generation: session.generation,
+        server: session.provider_server.clone(),
     };
     StatusData {
         observation_complete: snap.observation_complete,
@@ -588,6 +592,7 @@ mod handshake_status_tests {
             protocol: Some(protocol.into()),
             uptime_secs: None,
             server: None,
+            provider_server: None,
             interface: None,
             internal_ip: None,
             download_bytes: None,
@@ -817,6 +822,7 @@ mod handshake_status_tests {
             uptime_secs: None,
             health: None,
             generation: None,
+            server: None,
         };
         let data = StatusData {
             observation_complete: true,

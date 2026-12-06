@@ -3209,6 +3209,56 @@ mod overlay_keys {
         assert!(app.toast.is_some());
     }
 
+    /// `S` opens the server picker only on a provider profile; a file profile
+    /// has no servers to choose.
+    #[test]
+    fn s_opens_the_server_picker_only_on_a_provider_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = test_app();
+        add_profiles(&mut app, &["file", "mullvad"]);
+        std::fs::write(dir.path().join("file.conf"), "[Interface]\n").unwrap();
+        let device = crate::provider::Device {
+            id: "d1".into(),
+            ipv4: "10.68.1.2/32".into(),
+            ipv6: "fc00::2/128".into(),
+        };
+        let relay = crate::provider::Relay {
+            hostname: "se-got-wg-001".into(),
+            country: "Sweden".into(),
+            city: "Gothenburg".into(),
+            latitude: 0.0,
+            longitude: 0.0,
+            public_key: "ofyfRvMPB0PPIGGItNL+5tNdvTKXuWye5CfjPgPNvQ8=".into(),
+            endpoint: "185.213.154.68:51820".into(),
+        };
+        std::fs::write(
+            dir.path().join("mullvad.conf"),
+            crate::provider::wireguard_config(
+                crate::provider::ProviderDriver::Mullvad,
+                &device,
+                "cHJpdg==",
+                &relay,
+                "10.64.0.1",
+            ),
+        )
+        .unwrap();
+        for profile in &mut app.runtime.profiles {
+            profile.config_path = dir.path().join(format!("{}.conf", profile.name));
+        }
+        app.profile_list_state.select(Some(0));
+        app.handle_key(key(KeyCode::Char('S')));
+        assert_eq!(app.input_mode, InputMode::Normal);
+        app.profile_list_state.select(Some(1));
+        app.handle_key(key(KeyCode::Char('S')));
+        assert!(
+            matches!(app.input_mode, InputMode::ServerPicker { .. }),
+            "{:?}",
+            app.input_mode
+        );
+        app.handle_key(key(KeyCode::Esc));
+        assert_eq!(app.input_mode, InputMode::Normal);
+    }
+
     #[test]
     fn a_blank_rename_keeps_the_dialog_open_and_says_why() {
         let mut app = test_app();

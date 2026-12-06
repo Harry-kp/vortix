@@ -175,6 +175,8 @@ pub struct App {
     /// immediately; a failed write restores the previous choice.
     pub(crate) pending_theme_change: Option<PendingThemeChange>,
     pub search_match_count: usize,
+    /// The server picker's rows; empty while the server list loads.
+    pub(crate) server_places: Vec<crate::provider::Place>,
     pub profile_list_state: TableState,
     pub panel_areas: HashMap<FocusedPanel, Rect>,
     pub toast: Option<Toast>,
@@ -251,6 +253,7 @@ impl App {
             cached_config: None,
             pending_theme_change: None,
             search_match_count: 0,
+            server_places: Vec::new(),
             profile_list_state: TableState::default(),
             panel_areas: HashMap::new(),
             toast: None,
@@ -402,6 +405,7 @@ impl App {
             cached_config: None,
             pending_theme_change: None,
             search_match_count: 0,
+            server_places: Vec::new(),
             profile_list_state: TableState::default(),
             panel_areas: HashMap::new(),
             toast: None,

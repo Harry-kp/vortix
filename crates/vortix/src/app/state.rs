@@ -218,6 +218,15 @@ pub enum InputMode {
         /// Cursor position.
         cursor: usize,
     },
+    /// Choose a provider profile's server: Fastest, recent places, then
+    /// countries and their cities; typing filters the list.
+    ServerPicker {
+        profile_id: ProfileId,
+        driver: crate::provider::ProviderDriver,
+        filter: String,
+        cursor: usize,
+        selected: usize,
+    },
     /// Profile search/filter mode.
     Search {
         /// Current search query string.

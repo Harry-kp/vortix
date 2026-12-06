@@ -277,6 +277,44 @@ mod tests {
         );
     }
 
+    /// A provider's profile is a full `WireGuard` tunnel: both default routes, the
+    /// relay as the one server the kill switch lets through, and the provider's DNS.
+    #[test]
+    fn a_provider_profile_plans_as_a_full_wireguard_tunnel() {
+        let device = crate::provider::Device {
+            id: "d1".into(),
+            ipv4: "10.68.1.2/32".into(),
+            ipv6: "fc00:bbbb:bbbb:bb01::1:2/128".into(),
+        };
+        let relay = crate::provider::Relay {
+            hostname: "se-got-wg-001".into(),
+            country: "Sweden".into(),
+            city: "Gothenburg".into(),
+            latitude: 57.7,
+            longitude: 11.97,
+            public_key: "ofyfRvMPB0PPIGGItNL+5tNdvTKXuWye5CfjPgPNvQ8=".into(),
+            endpoint: "185.213.154.68:51820".into(),
+        };
+        let config = crate::provider::wireguard_config(
+            crate::provider::ProviderDriver::Mullvad,
+            &device,
+            "cHJpdg==",
+            &relay,
+            "10.64.0.1",
+        );
+        let spec = spec_of(ProtocolKind::WireGuard, &config).unwrap();
+        assert!(crate::cidr::is_full(&spec.routes), "{:?}", spec.routes);
+        assert!(
+            crate::cidr::covers_default(&spec.routes, false),
+            "IPv6 goes through too"
+        );
+        assert_eq!(
+            spec.server_ips.into_iter().collect::<Vec<_>>(),
+            ["185.213.154.68".parse::<IpAddr>().unwrap()]
+        );
+        assert!(!spec.dns.is_empty());
+    }
+
     #[test]
     fn the_cache_file_keeps_its_format() {
         let cache = cache_with(r#"{"vpn.example.com:51820":"203.0.113.7"}"#);

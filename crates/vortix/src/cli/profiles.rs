@@ -28,6 +28,9 @@ struct ProfileEntry {
     /// Optional group label from the sidecar.
     #[serde(skip_serializing_if = "Option::is_none")]
     group: Option<String>,
+    /// The server a provider profile (Mullvad) uses, with its city and country.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    server: Option<String>,
 }
 
 pub(super) fn handle_list(
@@ -107,29 +110,7 @@ pub(super) fn handle_list(
         .collect();
 
     match mode {
-        OutputMode::Human => {
-            // Calculate column widths
-            let max_name = entries.iter().map(|e| e.name.len()).fold(4, usize::max);
-            let max_proto = entries.iter().map(|e| e.protocol.len()).fold(8, usize::max);
-            println!(
-                "  {:<width_n$}  {:<width_p$}  LAST USED",
-                "NAME",
-                "PROTOCOL",
-                width_n = max_name,
-                width_p = max_proto,
-            );
-            for entry in &entries {
-                let marker = if entry.connected { "●" } else { " " };
-                let last = entry.last_used.as_deref().unwrap_or("never");
-                println!(
-                    "{marker} {:<width_n$}  {:<width_p$}  {last}",
-                    entry.name,
-                    entry.protocol,
-                    width_n = max_name,
-                    width_p = max_proto,
-                );
-            }
-        }
+        OutputMode::Human => print_list_table(&entries),
         OutputMode::Json => {
             print_success(
                 mode,
@@ -150,6 +131,40 @@ pub(super) fn handle_list(
         OutputMode::Quiet => {}
     }
     0
+}
+
+fn print_list_table(entries: &[ProfileEntry]) {
+    // Calculate column widths
+    let max_name = entries.iter().map(|e| e.name.len()).fold(4, usize::max);
+    let max_proto = entries.iter().map(|e| e.protocol.len()).fold(8, usize::max);
+    // The server column appears only when a provider profile has one.
+    let max_server = entries
+        .iter()
+        .filter_map(|e| e.server.as_ref().map(String::len))
+        .max()
+        .map(|width| width.max(6) + 2);
+    let server_cell =
+        |text: &str| max_server.map_or(String::new(), |width| format!("{text:<width$}"));
+    println!(
+        "  {:<width_n$}  {:<width_p$}  {}LAST USED",
+        "NAME",
+        "PROTOCOL",
+        server_cell("SERVER"),
+        width_n = max_name,
+        width_p = max_proto,
+    );
+    for entry in entries {
+        let marker = if entry.connected { "●" } else { " " };
+        let last = entry.last_used.as_deref().unwrap_or("never");
+        println!(
+            "{marker} {:<width_n$}  {:<width_p$}  {}{last}",
+            entry.name,
+            entry.protocol,
+            server_cell(entry.server.as_deref().unwrap_or("")),
+            width_n = max_name,
+            width_p = max_proto,
+        );
+    }
 }
 
 fn format_elapsed(secs: u64) -> String {
@@ -205,6 +220,7 @@ fn build_profile_entry(
             }),
         profile_id: Some(profile.id.as_str().to_string()),
         group: profile.group.clone(),
+        server: crate::provider::server_of(&profile.config_path),
     }
 }
 
@@ -313,7 +329,17 @@ pub(super) fn handle_import(
 ) -> i32 {
     use crate::config::import::{resolve_target, ImportTarget};
 
-    match resolve_target(file) {
+    let target = match resolve_target(file) {
+        Ok(ImportTarget::Account(driver, account)) => {
+            if matches!(mode, OutputMode::Human) {
+                println!("Adding the {} account…", driver.name());
+            }
+            crate::provider::add(driver, &account).map(ImportTarget::File)
+        }
+        other => other,
+    };
+    match target {
+        Ok(ImportTarget::Account(..)) => unreachable!("an account becomes its profile file above"),
         Ok(ImportTarget::Url(url)) => {
             if matches!(mode, OutputMode::Human) {
                 println!("Downloading…");

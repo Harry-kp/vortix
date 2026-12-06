@@ -34,7 +34,16 @@ pub fn handle_command(
             profile,
             timeout,
             yes,
-        } => handle_up(profile.as_deref(), *timeout, *yes, config, config_dir, mode),
+            server,
+        } => handle_up(
+            profile.as_deref(),
+            *timeout,
+            *yes,
+            server.as_deref(),
+            config,
+            config_dir,
+            mode,
+        ),
         Commands::Down {
             profile,
             all,

@@ -57,6 +57,11 @@ Reporters are credited in the release notes unless they prefer not to be.
   of the log. A click on an `https://` link shown in the dashboard opens it the same way, as
   you and without a shell; with no desktop (over SSH, or Linux with no display) it is copied
   instead.
+- **Mullvad.** The account number is a credential: it is sent only to Mullvad's API over HTTPS
+  from inside Vortix (never on a command line), is kept owner-only in `~/.config/vortix/providers/` to remove the device again when the
+  profile is deleted, and stays out of logs and JSON. The device's WireGuard private key is made by
+  `wg genkey` and lives only in the owner-only profile. Server keys, addresses and names from
+  Mullvad's API are checked for their expected shape before they are written into a profile.
 - **eBPF on Linux.** While a tunnel is up, the dashboard loads a small eBPF program into the
   kernel that reports each TCP connection as it starts and each new UDP destination (which program,
   and the addresses), for the Apps view. For UDP it attaches to the root cgroup's connect and send
@@ -68,7 +73,9 @@ Reporters are credited in the release notes unless they prefer not to be.
 - **Network calls.** Vortix has no server and sends no analytics. It looks up your public
   address and its location with third-party services (by default ipinfo.io, ipwho.is,
   api.ipify.org, icanhazip.com, ifconfig.me and ident.me; see
-  [`config.toml`](docs/configuration.md#configtoml)) and pings the latency targets.
+  [`config.toml`](docs/configuration.md#configtoml)) and pings the latency targets. With a
+  Mullvad account it calls api.mullvad.net (sign-in, devices, server list) and
+  am.i.mullvad.net (your rough location, to find nearby servers), and pings a few servers.
 
 ## Trust assumptions
 

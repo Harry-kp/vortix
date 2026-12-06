@@ -273,6 +273,18 @@ impl App {
                     before: self.selected_profile_id(),
                 };
             }
+            Message::OpenServerPicker => self.open_server_picker(),
+            Message::ServerPlaces(result) => match result {
+                Ok(places) => self.server_places = places,
+                Err(error) if self.server_places.is_empty() => {
+                    self.input_mode = InputMode::Normal;
+                    self.show_toast(error, ToastType::Error);
+                }
+                Err(_) => {}
+            },
+            Message::ServerChosen { profile_id, result } => {
+                self.server_chosen(profile_id, result);
+            }
             Message::OpenHelp => {
                 self.input_mode = InputMode::Help {
                     scroll: 0,
