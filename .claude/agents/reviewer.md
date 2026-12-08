@@ -21,9 +21,9 @@ Run each pass and keep only the findings you verified:
    - that each new test would fail without the change;
    - the CLAUDE.md rules: boundaries, kill-switch vocabulary, no `#[allow]`, no plan IDs, and
      user-visible behaviour unchanged unless asked.
-4. **Contributor PRs only:** list any change to `.github/`, `scripts/`, dependencies,
-   `unsafe`, subprocess calls, network destinations, file permissions or credential handling.
-   Any of these makes the verdict `ESCALATE`: the maintainer decides.
+4. **Contributor PRs only:** run steps 1–2 of "PRs from outside contributors" in
+   `CLAUDE.md`. A sensitive path, a file or commit the diff does not show, or hidden Unicode
+   makes the verdict `ESCALATE`: the maintainer decides. Report the head SHA you reviewed.
 
 Reply with exactly:
 

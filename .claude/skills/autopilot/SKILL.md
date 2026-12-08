@@ -48,11 +48,10 @@ PR show it stopped.
 
 **3. Open PRs.** Oldest first:
 - Autopilot's own: failing checks or unanswered review comments → fix, push, re-check.
-- A contributor's: run the `reviewer` agent on it. Clean and green → merge
-  (`gh pr merge --squash --delete-branch`) and thank them. Findings → one review comment with
-  all of them. Changes to `.github/`, `scripts/`, `Cargo.toml` dependencies, `unsafe`,
-  subprocess calls or network destinations → `blocked` for the maintainer, never merged by
-  autopilot.
+- A contributor's: follow "PRs from outside contributors" in `CLAUDE.md`. All steps pass →
+  merge (`gh pr merge <n> --squash --delete-branch --match-head-commit <sha>`) and thank
+  them. Findings → one review comment with all of them. A sensitive path → `blocked` for the
+  maintainer, never merged by autopilot.
 - Dependabot majors (minors merge themselves): green and the changelog breaks nothing Vortix
   uses → merge; otherwise `blocked`.
 
