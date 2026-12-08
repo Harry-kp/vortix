@@ -11,6 +11,9 @@ license = "MIT"
 repository = "https://github.com/Harry-kp/vortix"
 authors = ["Harry KP <harrykp@users.noreply.github.com>"]
 
+[workspace.metadata.crane]
+name = "vortix"
+
 [workspace.dependencies]
 # TUI Framework
 # Defaults off: `all-widgets` (Calendar) and `macros` are unused here.
