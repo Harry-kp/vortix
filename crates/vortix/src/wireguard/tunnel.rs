@@ -546,7 +546,7 @@ pub fn parse_wg_dump(
         let allowed_routes = fields[3]
             .split(',')
             .map(str::trim)
-            .filter(|route| !route.is_empty())
+            .filter(|route| !route.is_empty() && *route != "(none)")
             .map(|route| {
                 route
                     .parse::<crate::cidr::Cidr>()
@@ -560,9 +560,13 @@ pub fn parse_wg_dump(
         let bytes_tx = fields[6]
             .parse()
             .map_err(|_| TunnelError::MalformedStatus("WireGuard transmit counter".into()))?;
-        let keepalive = fields[7]
-            .parse::<u64>()
-            .map_err(|_| TunnelError::MalformedStatus("WireGuard keepalive interval".into()))?;
+        // `wg` prints "off" for a peer without PersistentKeepalive, as it prints "(none)" above.
+        let keepalive = match fields[7] {
+            "off" => 0,
+            interval => interval
+                .parse::<u64>()
+                .map_err(|_| TunnelError::MalformedStatus("WireGuard keepalive interval".into()))?,
+        };
         let endpoint = if fields[2] == "(none)" {
             None
         } else {
@@ -2400,13 +2404,22 @@ mod tests {
     }
 
     #[test]
+    fn dump_parser_reads_wg_markers_for_nothing_set() {
+        let observed = UNIX_EPOCH + Duration::from_secs(1_000);
+        let dump = "private\tpublic\t51820\toff\npeer\t(none)\t(none)\t(none)\t0\t0\t0\toff\n";
+        let status = parse_wg_dump("wg0", dump, observed, 1).unwrap();
+        assert_eq!(status.peers[0].persistent_keepalive, None);
+        assert!(status.peers[0].allowed_routes.is_empty());
+    }
+
+    #[test]
     fn dump_parser_rejects_extra_fields_oversize_and_future_timestamps() {
         let observed = UNIX_EPOCH + Duration::from_secs(1_000);
         let extra = "private\tpublic\t51820\toff\textra\n";
         assert!(parse_wg_dump("wg0", extra, observed, 1).is_err());
 
         let future =
-            "private\tpublic\t51820\toff\npeer\t(none)\t(none)\t10.0.0.0/24\t2000\t0\t0\t0\n";
+            "private\tpublic\t51820\toff\npeer\t(none)\t(none)\t10.0.0.0/24\t2000\t0\t0\toff\n";
         assert!(parse_wg_dump("wg0", future, observed, 1).is_err());
 
         let oversized = "x".repeat(MAX_WG_DUMP_BYTES + 1);
@@ -2419,12 +2432,13 @@ mod tests {
         // The kernel's own list, capped only by the dump size: 250 routes
         // made a connected tunnel look handshake-less and then invisible.
         let routes = crate::cidr::test_routes(2000, false).join(",");
-        let dump =
-            format!("private\tpublic\t51820\toff\npeer\t(none)\t(none)\t{routes}\t900\t0\t0\t0\n");
+        let dump = format!(
+            "private\tpublic\t51820\toff\npeer\t(none)\t(none)\t{routes}\t900\t0\t0\toff\n"
+        );
         let peers = parse_wg_dump("wg0", &dump, observed, 1).unwrap().peers;
         assert_eq!(peers[0].allowed_routes.len(), 2000);
 
-        let peer = "peer\t(none)\t(none)\t10.0.0.0/24\t900\t0\t0\t0\n";
+        let peer = "peer\t(none)\t(none)\t10.0.0.0/24\t900\t0\t0\toff\n";
         let dump = format!(
             "private\tpublic\t51820\toff\n{}",
             peer.repeat(MAX_WG_PEERS + 1)
@@ -2436,7 +2450,7 @@ mod tests {
     fn all_dump_maps_exact_interfaces_and_uses_one_command() {
         let dump = concat!(
             "wg0\tprivate0\tpublic0\t51820\toff\n",
-            "wg0\tpeer0\t(none)\t1.2.3.4:51820\t0.0.0.0/0\t900\t10\t20\t0\n",
+            "wg0\tpeer0\t(none)\t1.2.3.4:51820\t0.0.0.0/0\t900\t10\t20\toff\n",
             "wg1\tprivate1\tpublic1\t51821\t0x1\n",
             "wg1\tpeer1\t(none)\t(none)\t10.0.0.0/8\t0\t30\t40\t25\n",
         );
@@ -2476,7 +2490,7 @@ mod tests {
         let dump = format!(
             concat!(
                 "wg0\tprivate0\tpublic0\t51820\toff\n",
-                "wg0\tpeer0\t(none)\t1.2.3.4:51820\t0.0.0.0/0\t900\t10\t20\t0\n",
+                "wg0\tpeer0\t(none)\t1.2.3.4:51820\t0.0.0.0/0\t900\t10\t20\toff\n",
                 "utun100\tprivbird\tpubbird\t51820\toff\n",
                 "utun100\tpeerbird\t(none)\t(none)\t{routes}\t0\t0\t0\t25\n",
             ),
