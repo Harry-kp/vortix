@@ -40,6 +40,7 @@ with code 4 and "Another Vortix process is managing VPN state". Quit the dashboa
 | `z` | Zoom the focused panel |
 | `f` | Flip Details to the focused tunnel's routes and peers, Security to why its verdict says that, or Throughput to the apps using each tunnel ([Flip side](#flip-side)); in the Logs panel, cycle the source |
 | `x` / `b` | Action menu / bulk actions |
+| `S` | Choose the focused Mullvad profile's server ([Mullvad accounts](#mullvad-accounts)) |
 | `R` / `v` / `Del` | Rename / view config (keys, passwords and inline OpenVPN secrets masked; a NetBird profile adds its client's settings from the server) / delete the focused profile |
 | `a` / `A` | Save / clear OpenVPN credentials |
 | `s` / `/` / `p` | Sort / search / switch theme |
@@ -148,6 +149,7 @@ vortix import ./work.conf          # WireGuard .conf, OpenVPN .ovpn or .conf, Ne
 vortix import ./profiles/          # every supported file in a directory
 vortix import https://example.com/work.ovpn
 vortix import netbird https://nb.example.com   # a NetBird network (see NetBird networks)
+sudo vortix import mullvad 1234 5678 9012 3456 # a Mullvad account (see Mullvad accounts)
 vortix list                        # --sort name|protocol|last-used, --reverse, --protocol wireguard|openvpn|netbird, --names-only
 vortix show work                   # name, protocol, location and file; --raw prints the file, secrets included
 vortix rename work work-eu
@@ -222,6 +224,34 @@ up at a time. Connection Details shows how many peers are up (connected or idle)
 `network.networks` (`name`, `range`, `selected`) and `network.peers` (`name`, `address`,
 `connected`, `idle`, `relayed`, `latency_ms`). Choosing networks and the exit node stays in NetBird's
 dashboard or `netbird networks select`.
+
+### Mullvad accounts
+
+Add a Mullvad account by its 16-digit number, from Add a VPN (`i`, type
+`mullvad <account number>`) or `sudo vortix import mullvad <account number>`. Vortix registers
+this computer as one of the account's devices with a new WireGuard key, and adds a profile named
+`mullvad` on the fastest nearby server. It is a full WireGuard tunnel with Mullvad's DNS, so the
+kill switch, Security Guard, `up`, `down`, `status` and hooks work as for any WireGuard profile.
+Mullvad's own app is not needed.
+
+In the dashboard, `S` on the profile opens its servers: Fastest, your last three choices, then
+every country followed by its cities. Type to filter; `Enter` connects through the fastest
+server there, reconnecting if the profile is up. From the CLI:
+
+```bash
+sudo vortix up mullvad --server se-got     # the fastest server matching the place
+vortix list                                # the SERVER column shows the server in use
+```
+
+`--server` takes a hostname (`se-got-wg-001`), its start (`se`, `se-got`), a country
+(`Sweden`) or a city (`Gothenburg`). Vortix probes up to eight matching servers, one per city when
+they span several, and keeps the fastest for later connects. `list` and `list --json` (`server`)
+show the server with its city and country. Mullvad's server list is saved for a day; when
+Mullvad cannot be reached, the saved list is used at any age.
+
+Deleting the profile (with `sudo`) removes this computer from the account. DAITA, multihop,
+obfuscation, quantum-resistant tunnels, OpenVPN servers, port forwarding, creating or paying for
+an account, and per-app split tunnelling stay in Mullvad's own app.
 
 ## Connecting
 
@@ -384,7 +414,8 @@ plain text. Under `--json`, a mistyped command line gives error code `usage`.
 In `status --json`, `data.connections` lists every tunnel, `data.primary` names the one the kernel
 sends internet traffic through (a full tunnel, or a NetBird network using an exit node; `null`
 without one), and `data.connection` is the primary (or, without one, the first tunnel) while it
-is connected, otherwise `null`.
+is connected, otherwise `null`. A Mullvad tunnel adds `server`, the server with its city and
+country, as `list` shows it.
 
 | Exit code | Meaning |
 |---|---|

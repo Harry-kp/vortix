@@ -94,6 +94,7 @@ release itself.
 | Detecting running tunnels | `control/scanner.rs` |
 | Which tunnel each app's connections use, leaks (`vortix audit`, TUI Apps) | `control/apps.rs`; sockets from `linux/socket_audit.rs`, `macos/libproc.rs`; on Linux also connects as they start, and packets the kill switch stopped, from the eBPF probe (`linux/connects.rs`, source `crates/vortix-probe`, rebuilt with `scripts/build-probe.sh`) |
 | Starting protocol processes | `control/tunnels.rs` → `wireguard/tunnel.rs`, `openvpn/tunnel.rs`, `mesh/mod.rs` (mesh networks: daemon, login, peers; one driver file per vendor, `mesh/netbird.rs`); supervision in `process/custodian.rs` |
+| Provider accounts (Mullvad): device keys, server list, server choice | `provider/mod.rs` (generic: catalog cache, fastest server, profile writing), `provider/mullvad.rs` (the API driver, the only file naming Mullvad) |
 | Config parsing | `wireguard/parser.rs`, `openvpn/parser.rs` (the only readers of profile files); a profile becomes a tunnel spec (routes, DNS, servers) in `control/specs.rs` |
 | Profiles on disk, import, rename, delete | `config/profiles.rs`, `config/profile_store.rs`, `config/import.rs` |
 | Settings, config dir, file ownership under sudo | `config/settings.rs`, `config/mod.rs`, `config/owned_file.rs`, `config/secret.rs`; old profile storage upgraded by `config/migration.rs` |

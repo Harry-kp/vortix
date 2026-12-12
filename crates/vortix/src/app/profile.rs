@@ -227,6 +227,21 @@ impl App {
                     },
                 );
             }
+            Ok(ImportTarget::Account(driver, account)) => {
+                let tx = self.runtime.cmd_tx.clone();
+                self.show_toast(
+                    format!("Adding the {} account…", driver.name()),
+                    ToastType::Info,
+                );
+                std::thread::spawn(move || match crate::provider::add(driver, &account) {
+                    Ok(path) => {
+                        let _ = tx.send(Message::Import(path.to_string_lossy().to_string()));
+                    }
+                    Err(error) => {
+                        let _ = tx.send(Message::Toast(error, ToastType::Error));
+                    }
+                });
+            }
             Ok(ImportTarget::File(path)) => {
                 last_imported_name = self.import_single_file(&path);
                 should_close_overlay = last_imported_name.is_some();
@@ -379,6 +394,73 @@ impl App {
         let profiles = self.runtime.profiles.clone();
         if let Some(control) = &self.control {
             control.send(crate::control::Command::Profiles(profiles));
+        }
+    }
+
+    /// Open the server picker on the selected provider profile; other
+    /// profiles have no servers to choose, so nothing happens.
+    pub(crate) fn open_server_picker(&mut self) {
+        let Some(profile) = self
+            .profile_list_state
+            .selected()
+            .and_then(|index| self.runtime.profiles.get(index))
+        else {
+            return;
+        };
+        let Some((driver, _)) = crate::provider::device_of(&profile.config_path) else {
+            return;
+        };
+        let recent = crate::provider::recent(driver);
+        self.server_places = crate::provider::saved_catalog(driver)
+            .map(|(catalog, _)| crate::provider::places(&catalog, &recent))
+            .unwrap_or_default();
+        self.input_mode = InputMode::ServerPicker {
+            profile_id: profile.id.clone(),
+            driver,
+            filter: String::new(),
+            cursor: 0,
+            selected: 0,
+        };
+        // A saved list under a day old comes back at once; else it is fetched.
+        let tx = self.runtime.cmd_tx.clone();
+        std::thread::spawn(move || {
+            let places = crate::provider::catalog(driver)
+                .map(|catalog| crate::provider::places(&catalog, &recent));
+            let _ = tx.send(crate::message::Message::ServerPlaces(places));
+        });
+    }
+
+    /// Move the profile to the fastest server at `place`, off the UI thread.
+    pub(crate) fn choose_server(&mut self, profile_id: ProfileId, place: &str) {
+        let Some(path) = self
+            .profile_index(&profile_id)
+            .map(|index| self.runtime.profiles[index].config_path.clone())
+        else {
+            return;
+        };
+        self.input_mode = InputMode::Normal;
+        self.show_toast("Finding the fastest server…".into(), ToastType::Info);
+        let tx = self.runtime.cmd_tx.clone();
+        let place = place.to_string();
+        std::thread::spawn(move || {
+            let result = crate::provider::choose_server(&path, &place);
+            let _ = tx.send(crate::message::Message::ServerChosen { profile_id, result });
+        });
+    }
+
+    /// Connect through the chosen server: reconnect a running tunnel so it
+    /// takes the new server, else connect as `c` does.
+    pub(crate) fn server_chosen(&mut self, profile_id: ProfileId, result: Result<String, String>) {
+        match result {
+            Ok(server) => {
+                self.show_toast(format!("Server: {server}"), ToastType::Success);
+                if self.tunnel(&profile_id).is_some() {
+                    self.send(crate::control::Command::Reconnect(profile_id));
+                } else if let Some(index) = self.profile_index(&profile_id) {
+                    self.toggle_connection(index);
+                }
+            }
+            Err(error) => self.show_toast(error, ToastType::Error),
         }
     }
 }

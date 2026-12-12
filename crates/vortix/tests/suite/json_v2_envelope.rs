@@ -43,6 +43,7 @@ fn make_connection_entry(profile: &str, protocol: &str) -> ConnectionEntry {
         uptime_secs: Some(120),
         health: None,
         generation: None,
+        server: None,
     }
 }
 

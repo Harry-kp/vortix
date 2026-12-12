@@ -124,7 +124,7 @@ Every command, key and panel is in the [usage guide](https://github.com/Harry-kp
 
 | Area | What Vortix provides |
 |---|---|
-| [Protocols](https://github.com/Harry-kp/vortix/blob/main/docs/usage.md#profiles) | WireGuard `.conf` and OpenVPN `.ovpn` / `.conf` profiles (up to 1024 routes for WireGuard, 256 for OpenVPN); NetBird networks (`.netbird`), including moving from the NetBird app |
+| [Protocols](https://github.com/Harry-kp/vortix/blob/main/docs/usage.md#profiles) | WireGuard `.conf` and OpenVPN `.ovpn` / `.conf` profiles (up to 1024 routes for WireGuard, 256 for OpenVPN); NetBird networks (`.netbird`), including moving from the NetBird app; Mullvad accounts, with a server picker |
 | [Multi-tunnel](https://github.com/Harry-kp/vortix/blob/main/docs/usage.md#several-tunnels-at-once) | Full and split tunnels side by side, one default-route owner, and a Switch or Cancel choice on conflicts |
 | [Telemetry](https://github.com/Harry-kp/vortix/blob/main/docs/usage.md#panels) | Throughput, latency, jitter, packet loss, public IP, ISP, and location |
 | [Security Guard](https://github.com/Harry-kp/vortix/blob/main/docs/usage.md#security-guard) | IPv4/IPv6 exposure, DNS, encryption and kill-switch state, with one verdict |

@@ -31,6 +31,14 @@ server by device management, so the test network never connects there: on the Ma
 that refusal and S12 skips. A host runs only one NetBird daemon; the company service must be
 stopped (`sudo netbird service stop`, by the maintainer) before either runs.
 
+## Mullvad
+
+The test account is the maintainer's own Mullvad account. Its number is typed by the maintainer
+into the dashboard or a `sudo` pane when a test asks for it; it is never written to the repo, a
+script or a note. Each added profile registers a device and deleting the profile removes it;
+after a test run, check mullvad.net/account (Devices) for leftovers, since an account allows only
+a few devices.
+
 ## macOS
 
 Claude never runs `sudo` on the Mac. The user keeps a tmux session `vxrun` with two root
