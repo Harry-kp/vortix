@@ -4,6 +4,26 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-12
+
+### Bug Fixes
+
+- Saving the theme works with a group-writable config.toml ([#469](https://github.com/Harry-kp/vortix/pull/469))
+- Block-on-drop keeps blocking while a tunnel reconnects
+- Refuse OpenVPN route lines Vortix cannot apply at import
+- Connect WireGuard peers that have no PersistentKeepalive ([#478](https://github.com/Harry-kp/vortix/pull/478))
+
+### Documentation
+
+- README shows downloads, stars, latest release, platforms and npm ([#466](https://github.com/Harry-kp/vortix/pull/466))
+
+### Testing
+
+- Tests pass under umask 0002 (Ubuntu default) ([#468](https://github.com/Harry-kp/vortix/pull/468))
+- Release the config-dir lock only after its temp folder is deleted ([#470](https://github.com/Harry-kp/vortix/pull/470))
+
+
+
 ## [0.7.0] - 2026-12-04
 
 ### Upgrading from 0.6.0
