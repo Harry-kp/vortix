@@ -728,9 +728,18 @@ impl WgTunnel {
         observe_interface_with_generation(interface_name, 0, Duration::from_secs(2))
     }
 
+    /// Presence only: teardown must not skip a live interface whose status
+    /// it cannot parse, nor one whose `wg show` hung.
     #[must_use]
     pub fn interface_exists(interface_name: &str) -> bool {
-        Self::observe_interface(interface_name).is_ok()
+        match crate::process::run(
+            CommandSpec::oneshot("wg", vec!["show".into(), interface_name.into()])
+                .timeout(Duration::from_secs(2))
+                .output_limit(MAX_WG_DUMP_BYTES),
+        ) {
+            Ok(output) => output.success(),
+            Err(error) => matches!(error, crate::process::ProcessError::Timeout { .. }),
+        }
     }
 
     /// Compensate an attempt interrupted by unwinding before a receipt was
@@ -2562,5 +2571,25 @@ mod tests {
         let b = get_tmp_config_dir(&sid).unwrap();
         assert_eq!(a, b);
         assert!(a.exists());
+    }
+    #[test]
+    fn interface_exists_follows_wg_exit_status_not_parse() {
+        use crate::process::mock::{ScriptedOutcome, SpecMatcher};
+        let exists = |outcome| {
+            let mock = crate::process::MockRunner::new();
+            mock.expect(SpecMatcher::ExactProgram("wg".into()), outcome);
+            crate::process::with_runner(&mock, || WgTunnel::interface_exists("utun9"))
+        };
+        // Output the dump parser rejects still means the interface is up.
+        assert!(exists(ScriptedOutcome::Success {
+            stdout: b"not a wg dump\n".to_vec(),
+            stderr: Vec::new(),
+            exit_code: 0,
+        }));
+        // A hung `wg` has not shown the interface is gone.
+        assert!(exists(ScriptedOutcome::Timeout));
+        assert!(!exists(ScriptedOutcome::Failure(
+            "Unable to access interface: No such device".into()
+        )));
     }
 }
