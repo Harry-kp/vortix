@@ -236,8 +236,8 @@ copy or commit them. Credentials are typed by the user.
 - **Then run the `docs-review` skill on the same diff** and put its doc edits in the same
   commit.
 - PRs squash-merge into `main`; a PR that fixes several issues (one commit
-  each) rebase-merges so each fix stays its own commit. `main` has no branch protection, so the green
-  check is ours to enforce: merge only when every `gh pr checks` row is `pass`
+  each) rebase-merges so each fix stays its own commit. `main` requires only the `Boundary` check (the one job that runs on
+  docs-only PRs too), so the rest of the green check is ours to enforce: merge only when every `gh pr checks` row is `pass`
   or `skipping` (the release `plan` job runs on every PR; its publish jobs skip) and none is
   failing or pending.
 - Push only when asked, or as part of `/fix-bug` or `/release-qa`.

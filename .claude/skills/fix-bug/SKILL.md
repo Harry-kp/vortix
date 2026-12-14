@@ -201,7 +201,7 @@ red check.
 
 ## 11. Merge
 
-`main` has no branch protection, so this gate is the only one. Merge only when
+`main` requires only the `Boundary` check, so this gate covers the rest. Merge only when
 all of these hold:
 
 - every `gh pr checks` row is `pass` or `skipping` — none `fail`, `pending` or
@@ -214,7 +214,7 @@ all of these hold:
 gh pr merge --squash --delete-branch
 ```
 
-Never use `--auto`: with no required checks it merges immediately. If any
+Never use `--auto`: it waits only for `Boundary`, not the other checks. If any
 condition can't be met, leave the PR open and tell the user what is blocking.
 
 ## 12. Report
