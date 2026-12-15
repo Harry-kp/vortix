@@ -108,6 +108,9 @@ pub struct AppConfig {
     pub ip_api_fallbacks: Vec<String>,
     /// Fallback API endpoint for metadata about an exact public IP.
     pub geolocation_api_fallback: String,
+    /// Second fallback API endpoint for metadata about an exact public IP,
+    /// asked when the first fallback gives no answer. Empty turns it off.
+    pub geolocation_api_fallback_2: String,
     /// Maximum number of log entries kept in the TUI event log.
     pub max_log_entries: usize,
     /// Minimum log level shown in the event log (`"debug"`, `"info"`, `"warning"`, `"error"`).
@@ -162,6 +165,7 @@ impl Default for AppConfig {
                 constants::DEFAULT_IP_API_FALLBACK_3.to_string(),
             ],
             geolocation_api_fallback: constants::DEFAULT_GEOLOCATION_API_FALLBACK.to_string(),
+            geolocation_api_fallback_2: constants::DEFAULT_GEOLOCATION_API_FALLBACK_2.to_string(),
             max_log_entries: constants::DEFAULT_MAX_LOG_ENTRIES,
             log_level: constants::DEFAULT_LOG_LEVEL.to_string(),
             log_rotation_size: constants::DEFAULT_LOG_ROTATION_SIZE,
