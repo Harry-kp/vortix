@@ -62,6 +62,9 @@ pub const FLIP_ANIMATION_FRAME_MS: u64 = 25;
 pub const DEFAULT_IP_API_PRIMARY: &str = "https://ipinfo.io/json";
 /// HTTPS geolocation fallback queried only when the exact public IP changes.
 pub const DEFAULT_GEOLOCATION_API_FALLBACK: &str = "https://ipwho.is";
+/// Second geolocation fallback, asked when the first one gives no answer.
+/// Looked up with `?ip=`, since this API does not take the address in the path.
+pub const DEFAULT_GEOLOCATION_API_FALLBACK_2: &str = "https://api.ip2location.io/";
 /// Default fallback API 1: ipify.org (IP only, very reliable).
 pub const DEFAULT_IP_API_FALLBACK_1: &str = "https://api.ipify.org";
 /// Default fallback API 2: icanhazip.com (IP only).
