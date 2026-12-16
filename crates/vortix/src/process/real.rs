@@ -601,7 +601,7 @@ fn configure_owner_process(command: &mut Command, spec: &CommandSpec) {
     }
 }
 
-fn drop_credentials(groups: &[u32], gid: u32, uid: u32) -> std::io::Result<()> {
+pub(super) fn drop_credentials(groups: &[u32], gid: u32, uid: u32) -> std::io::Result<()> {
     // SAFETY: pointers remain valid for the duration of each syscall and all
     // values were prepared before fork. Ordering prevents reacquiring privilege.
     crate::platform::set_process_supplementary_groups(groups)?;

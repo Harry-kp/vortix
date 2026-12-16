@@ -10,8 +10,9 @@ pub use crate::linux::{
 };
 #[cfg(target_os = "linux")]
 pub use crate::linux::{
-    LinuxDns as Dns, LinuxInterface as Interface, LinuxNetworkStats as NetworkStats,
-    LinuxRouteTable as Routes, NftFirewall as Firewall, ProcSocketAudit as SocketAudit,
+    CgroupSplitTunnel as SplitTunnel, LinuxDns as Dns, LinuxInterface as Interface,
+    LinuxNetworkStats as NetworkStats, LinuxRouteTable as Routes, NftFirewall as Firewall,
+    ProcSocketAudit as SocketAudit,
 };
 /// A socket's source address picks its interface: macOS keeps a connection
 /// on the interface that owns its address. Linux routes by destination, so a
@@ -32,7 +33,8 @@ pub use crate::macos::{
 #[cfg(target_os = "macos")]
 pub use crate::macos::{
     LsofSocketAudit as SocketAudit, MacDns as Dns, MacInterface as Interface,
-    MacNetworkStats as NetworkStats, MacRouteTable as Routes, PfFirewall as Firewall,
+    MacNetworkStats as NetworkStats, MacRouteTable as Routes, NoSplitTunnel as SplitTunnel,
+    PfFirewall as Firewall,
 };
 
 /// Open a link in the browser of the user who ran Vortix, never as root;
@@ -880,6 +882,8 @@ pub enum SocketStatus {
     Incoming,
     /// Belongs to a tunnel's own process (its server or control connection).
     VpnProcess,
+    /// Started with `vortix split-tunnel`: kept outside the tunnels on purpose.
+    SplitTunnel,
     /// Not meant for a tunnel: the local network, or outside a split tunnel.
     Direct,
 }
@@ -893,6 +897,7 @@ impl SocketStatus {
             Self::Blocked => "blocked",
             Self::Incoming => "incoming",
             Self::VpnProcess => "vpn itself",
+            Self::SplitTunnel => "split",
             Self::Direct => "direct",
         }
     }

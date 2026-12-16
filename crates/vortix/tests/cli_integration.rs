@@ -780,6 +780,7 @@ fn shared_control_scenarios_preserve_cli_grammar_and_output_modes() {
             Some(Commands::Update) => "update",
             Some(Commands::Report) => "report",
             Some(Commands::Audit { .. }) => "audit",
+            Some(Commands::SplitTunnel { .. }) => "split-tunnel",
             Some(Commands::Completions { .. }) => "completions",
         };
         assert_eq!(command, scenario.command, "{} command drift", scenario.id);

@@ -8,5 +8,6 @@ pub mod commands;
 pub mod output;
 pub(crate) mod profiles;
 pub mod report;
+pub mod split_tunnel;
 pub mod status;
 mod tunnel;

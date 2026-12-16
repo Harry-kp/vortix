@@ -330,6 +330,46 @@ pub enum Commands {
     #[command(verbatim_doc_comment)]
     ReleaseKillSwitch,
 
+    /// Run a program outside the VPN (Linux)
+    ///
+    /// Everything the program and the programs it starts send leaves through
+    /// the normal network, also while the kill switch blocks; everything else
+    /// stays in the VPN. Run it without sudo: the program runs as you, and
+    /// Vortix asks for your password for the part that needs root. Without a
+    /// program, lists what runs outside the VPN.
+    ///
+    /// A program that is already open usually hands over to its running copy,
+    /// which stays in the VPN: close it first, or move it with --pid.
+    ///
+    /// EXAMPLES:
+    ///     vortix split-tunnel firefox            Run Firefox outside the VPN
+    ///     vortix split-tunnel -d steam           Start it and return to the shell
+    ///     vortix split-tunnel curl -4 ifconfig.me   Arguments go to the program
+    ///     sudo vortix split-tunnel --pid 1234    Move a running program out
+    ///     vortix split-tunnel                    List programs outside the VPN
+    ///     sudo vortix split-tunnel --off         Return them all to the VPN
+    #[command(name = "split-tunnel")]
+    #[command(verbatim_doc_comment)]
+    SplitTunnel {
+        /// Start the program in the background and return at once
+        #[arg(short, long, requires = "program")]
+        detach: bool,
+
+        /// Move a running process out of the VPN; connections it already has
+        /// stay where they are
+        #[arg(long, value_name = "PID", conflicts_with_all = ["program", "off"])]
+        pid: Option<u32>,
+
+        /// Return every program to the VPN and remove Vortix's split-tunnel
+        /// rules
+        #[arg(long, conflicts_with = "program")]
+        off: bool,
+
+        /// The program to run, then its arguments
+        #[arg(trailing_var_arg = true, value_name = "PROGRAM", value_hint = ValueHint::CommandWithArguments)]
+        program: Vec<std::ffi::OsString>,
+    },
+
     /// Connect a profile when the computer starts
     ///
     /// Installs a boot unit (systemd on Linux, launchd on macOS) that
@@ -618,5 +658,28 @@ mod tests {
             panic!("expected Up");
         };
         assert_eq!(timeout, Some(60));
+    }
+
+    /// Options after the program are the program's own.
+    #[test]
+    fn split_tunnel_leaves_the_programs_arguments_alone() {
+        let args = parse(&["vortix", "split-tunnel", "-d", "curl", "-d", "x", "--json"]);
+        assert!(!args.json);
+        let Some(Commands::SplitTunnel {
+            detach, program, ..
+        }) = args.command
+        else {
+            panic!("expected SplitTunnel");
+        };
+        assert!(detach);
+        assert_eq!(program, ["curl", "-d", "x", "--json"]);
+        for wrong in [
+            &["vortix", "split-tunnel", "-d"][..],
+            &["vortix", "split-tunnel", "--off", "curl"],
+            &["vortix", "split-tunnel", "--off", "--pid", "1"],
+            &["vortix", "split-tunnel", "--pid", "1", "curl"],
+        ] {
+            parse_err(wrong);
+        }
     }
 }

@@ -237,7 +237,9 @@ fn app_lines(
                 SocketStatus::Leak => SigilId::SgAlarmError,
                 SocketStatus::Blocked => SigilId::SgOk,
                 SocketStatus::InTunnel | SocketStatus::VpnProcess => SigilId::InUse,
-                SocketStatus::Incoming | SocketStatus::Direct => SigilId::Unused,
+                SocketStatus::Incoming | SocketStatus::SplitTunnel | SocketStatus::Direct => {
+                    SigilId::Unused
+                }
             };
             let count = if count > 1 {
                 format!("  ×{count}")
