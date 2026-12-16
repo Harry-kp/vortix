@@ -60,8 +60,11 @@ Reporters are credited in the release notes unless they prefer not to be.
 - **Programs outside the VPN (Linux).** `vortix split-tunnel` moves a program into a root-owned
   cgroup whose traffic is marked `0x56580001`, and the kill switch always lets that mark out, also
   under `vpn-only` and when no program uses it. Joining the cgroup or setting the mark needs root
-  (`CAP_NET_ADMIN` or `CAP_NET_RAW`). Run as you, `split-tunnel` calls `sudo` for that step alone;
-  the program itself never runs as root unless you are logged in as root.
+  (`CAP_NET_ADMIN` or `CAP_NET_RAW`). Run as you, `split-tunnel` calls `sudo` for itself,
+  then gives up root before it starts the program, which never runs as root unless you are logged
+  in as root. The program gets the environment of the Vortix you ran, read from `/proc` only if
+  that process is yours. It sees its own `resolv.conf` in a private mount namespace, and its DNS
+  lookups leave unencrypted outside the VPN.
 - **eBPF on Linux.** While a tunnel is up, the dashboard loads a small eBPF program into the
   kernel that reports each TCP connection as it starts and each new UDP destination (which program,
   and the addresses), for the Apps view. For UDP it attaches to the root cgroup's connect and send

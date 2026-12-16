@@ -127,7 +127,7 @@ Every command, key and panel is in the [usage guide](https://github.com/Harry-kp
 |---|---|
 | [Protocols](https://github.com/Harry-kp/vortix/blob/main/docs/usage.md#profiles) | WireGuard `.conf` and OpenVPN `.ovpn` / `.conf` profiles (up to 1024 routes for WireGuard, 256 for OpenVPN); NetBird networks (`.netbird`), including moving from the NetBird app |
 | [Multi-tunnel](https://github.com/Harry-kp/vortix/blob/main/docs/usage.md#several-tunnels-at-once) | Full and split tunnels side by side, one default-route owner, and a Switch or Cancel choice on conflicts |
-| [Split tunneling by program](https://github.com/Harry-kp/vortix/blob/main/docs/usage.md#programs-outside-the-vpn) | On Linux, `vortix split-tunnel firefox` keeps one program and everything it starts outside the VPN, also past the kill switch |
+| [Split tunneling by program](https://github.com/Harry-kp/vortix/blob/main/docs/usage.md#programs-outside-the-vpn) | On Linux, `vortix split-tunnel firefox` keeps one program and everything it starts outside the VPN, DNS included, also past the kill switch |
 | [Telemetry](https://github.com/Harry-kp/vortix/blob/main/docs/usage.md#panels) | Throughput, latency, jitter, packet loss, public IP, ISP, and location |
 | [Security Guard](https://github.com/Harry-kp/vortix/blob/main/docs/usage.md#security-guard) | IPv4/IPv6 exposure, DNS, encryption and kill-switch state, with one verdict |
 | [Apps](https://github.com/Harry-kp/vortix/blob/main/docs/usage.md#flip-side) | Which apps go through the VPN and which leak around it, in the dashboard and `vortix audit`; on Linux the dashboard also catches short connections as they start and shows what the kill switch stopped |

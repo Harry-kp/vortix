@@ -8,6 +8,7 @@ use super::output::{
     err_permission_denied, print_error_and_exit, print_success, sudo_command, CliError, ExitCode,
     OutputMode,
 };
+use crate::cli::args::SplitTunnelArgs;
 use crate::config::owned_file::{OwnerError, VerifiedOwner};
 use crate::platform::SplitTunnel;
 use crate::process::launch::{rerun_as_root, Launch};
@@ -16,6 +17,8 @@ const COMMAND: &str = "split-tunnel";
 
 #[derive(Serialize)]
 struct SplitTunnelData {
+    /// The servers these programs' lookups go to.
+    dns: Vec<String>,
     processes: Vec<SplitProcess>,
 }
 
@@ -27,17 +30,11 @@ struct SplitProcess {
 
 /// Returns only when the program was not started in this process's place.
 #[must_use]
-pub fn handle_split_tunnel(
-    program: &[OsString],
-    detach: bool,
-    pid: Option<u32>,
-    off: bool,
-    mode: OutputMode,
-) -> i32 {
-    if let Some((program, args)) = program.split_first() {
-        return run(program, args, detach, mode);
+pub fn handle_split_tunnel(args: &SplitTunnelArgs, mode: OutputMode) -> i32 {
+    if !args.program.is_empty() {
+        return run(args, mode);
     }
-    if pid.is_some() || off {
+    if args.pid.is_some() || args.off || args.dns.is_some() {
         if !crate::platform::is_root() {
             print_error_and_exit(
                 mode,
@@ -46,48 +43,44 @@ pub fn handle_split_tunnel(
                 ExitCode::PermissionDenied,
             );
         }
-        pid.map_or_else(SplitTunnel::remove, SplitTunnel::add)
-            .unwrap_or_else(|message| fail(mode, message));
+        let result = if args.off {
+            SplitTunnel::remove()
+        } else {
+            SplitTunnel::prepare(args.dns.as_ref())
+                .and_then(|()| args.pid.map_or(Ok(()), SplitTunnel::add))
+        };
+        result.unwrap_or_else(|message| fail(mode, message));
     }
     print_processes(mode);
     0
 }
 
-fn run(program: &OsString, args: &[OsString], detach: bool, mode: OutputMode) -> i32 {
+fn run(split: &SplitTunnelArgs, mode: OutputMode) -> i32 {
+    let program = &split.program[0];
     let name = program.to_string_lossy();
-    // Before anyone types a password for it.
-    if !name.contains('/') && !crate::platform::binary_exists(&name) {
+    // Before anyone types a password for it; `sudo` has another PATH.
+    if split.caller.is_none() && !name.contains('/') && !crate::platform::binary_exists(&name) {
         not_started(mode, &name, &std::io::ErrorKind::NotFound.into());
     }
     SplitTunnel::check().unwrap_or_else(|message| fail(mode, message));
+    if !crate::platform::is_root() {
+        return rerun_as_root(&root_arguments(split, mode))
+            .unwrap_or_else(|error| fail(mode, format!("could not run sudo: {error}")));
+    }
 
-    let this = std::process::id();
-    let (env, run_as) = if crate::platform::is_root() {
-        let user = invoking_user().unwrap_or_else(|message| fail(mode, message));
-        SplitTunnel::add(this).unwrap_or_else(|message| fail(mode, message));
-        user
-    } else {
-        // Root moves this process; it then becomes the program, so the program
-        // keeps the user, environment and terminal it would have had anyway.
-        let moved = rerun_as_root(&["--quiet", COMMAND, "--pid", &this.to_string()]);
-        match moved {
-            Ok(true) if SplitTunnel::pids().contains(&this) => (Vec::new(), None),
-            // sudo, or Vortix under it, has said why.
-            Ok(_) => fail(
-                mode,
-                format!("{name} was not started: it could not be moved out of the VPN"),
-            ),
-            Err(error) => fail(mode, format!("could not run sudo: {error}")),
-        }
-    };
-
+    let (user, env) = invoking_user(split.caller).unwrap_or_else(|message| fail(mode, message));
+    SplitTunnel::prepare(split.dns.as_ref())
+        .and_then(|()| SplitTunnel::add(std::process::id()))
+        .and_then(|()| SplitTunnel::use_split_dns())
+        .unwrap_or_else(|message| fail(mode, message));
     let launch = Launch {
         program: program.clone(),
-        args: args.to_vec(),
+        args: split.program[1..].to_vec(),
         env,
-        run_as,
+        env_clear: split.caller.is_some(),
+        run_as: user,
     };
-    if !detach {
+    if !split.detach {
         not_started(mode, &name, &launch.replace_this_process());
     }
     let pid = launch
@@ -99,6 +92,7 @@ fn run(program: &OsString, args: &[OsString], detach: bool, mode: OutputMode) ->
             mode,
             COMMAND,
             &SplitTunnelData {
+                dns: SplitTunnel::dns_servers(),
                 processes: vec![SplitProcess {
                     pid,
                     command: name.into_owned(),
@@ -111,37 +105,95 @@ fn run(program: &OsString, args: &[OsString], detach: bool, mode: OutputMode) ->
     0
 }
 
-type Identity = (
-    Vec<(String, String)>,
-    Option<crate::process::ProcessCredentials>,
-);
+/// This command for the Vortix that `sudo` starts.
+fn root_arguments(split: &SplitTunnelArgs, mode: OutputMode) -> Vec<OsString> {
+    let mut args: Vec<OsString> = match mode {
+        OutputMode::Human => vec![],
+        OutputMode::Json => vec!["--json".into()],
+        OutputMode::Quiet => vec!["--quiet".into()],
+    };
+    args.push(COMMAND.into());
+    if split.detach {
+        args.push("--detach".into());
+    }
+    if let Some(dns) = &split.dns {
+        args.push("--dns".into());
+        args.push(if dns.0.is_empty() {
+            "network".into()
+        } else {
+            dns.0.join(",").into()
+        });
+    }
+    args.push("--caller".into());
+    args.push(std::process::id().to_string().into());
+    args.push("--".into());
+    args.extend(split.program.iter().cloned());
+    args
+}
+
+type Environment = Vec<(OsString, OsString)>;
 
 /// Under `sudo`, the user who ran it, so no program runs as root by accident,
-/// with what `sudo` took from the environment that a desktop program needs.
-/// A real root login stays root.
-fn invoking_user() -> Result<Identity, String> {
+/// and their environment: all of it when Vortix itself called `sudo`, else
+/// what a desktop program needs of the part `sudo` removed. A real root login
+/// stays root.
+fn invoking_user(
+    caller: Option<u32>,
+) -> Result<(Option<crate::process::ProcessCredentials>, Environment), String> {
     let home = crate::config::user_home().ok_or("could not find your home directory")?;
-    if std::env::var_os("SUDO_UID").is_none() {
-        return Ok((Vec::new(), None));
+    if caller.is_none() && std::env::var_os("SUDO_UID").is_none() {
+        return Ok((None, Vec::new()));
     }
     let user = match VerifiedOwner::for_standard_mode(&home) {
         Ok(owner) => owner.credentials(),
         // `sudo` from a root shell.
-        Err(OwnerError::RootOwner) if crate::config::sudo_ids().ok().flatten() == Some((0, 0)) => {
-            return Ok((Vec::new(), None));
+        Err(OwnerError::RootOwner)
+            if caller.is_none() && crate::config::sudo_ids().ok().flatten() == Some((0, 0)) =>
+        {
+            return Ok((None, Vec::new()));
         }
-        Err(error) => return Err(format!("{error}. Run it without sudo")),
+        Err(error) => return Err(format!("could not run it as you: {error}")),
     };
-    let mut env: Vec<(String, String)> = crate::platform::desktop_env(user.uid)
+    if let Some(caller) = caller {
+        let env = environment_of(caller, user.uid)?;
+        return Ok((Some(user), env));
+    }
+    let mut env: Environment = crate::platform::desktop_env(user.uid)
         .unwrap_or_default()
         .into_iter()
+        .map(|(name, value)| (name.into(), value.into()))
         .collect();
-    env.push(("HOME".into(), home.to_string_lossy().into_owned()));
-    if let Ok(name) = std::env::var("SUDO_USER") {
+    env.push(("HOME".into(), home.into()));
+    if let Some(name) = std::env::var_os("SUDO_USER") {
         env.push(("USER".into(), name.clone()));
         env.push(("LOGNAME".into(), name));
     }
-    Ok((env, Some(user)))
+    Ok((Some(user), env))
+}
+
+/// The environment `uid`'s process `pid` started with. Nobody else's: it would
+/// hand the user another account's secrets.
+fn environment_of(pid: u32, uid: u32) -> Result<Environment, String> {
+    use std::io::Read as _;
+    use std::os::unix::ffi::OsStringExt as _;
+    use std::os::unix::fs::MetadataExt as _;
+    let failed = |error| format!("could not read the environment of process {pid}: {error}");
+    let mut file = std::fs::File::open(format!("/proc/{pid}/environ")).map_err(failed)?;
+    if file.metadata().map_err(failed)?.uid() != uid {
+        return Err(format!("process {pid} is not yours"));
+    }
+    let mut text = Vec::new();
+    file.read_to_end(&mut text).map_err(failed)?;
+    Ok(text
+        .split(|byte| *byte == 0)
+        .filter_map(|entry| {
+            let equals = entry.iter().position(|byte| *byte == b'=')?;
+            Some((
+                OsString::from_vec(entry[..equals].to_vec()),
+                OsString::from_vec(entry[equals + 1..].to_vec()),
+            ))
+        })
+        .collect())
 }
 
 fn print_processes(mode: OutputMode) {
@@ -152,6 +204,7 @@ fn print_processes(mode: OutputMode) {
             command: SplitTunnel::program(pid).unwrap_or_default(),
         })
         .collect();
+    let dns = SplitTunnel::dns_servers();
     match mode {
         OutputMode::Human if processes.is_empty() => {
             println!("No program runs outside the VPN.");
@@ -161,12 +214,15 @@ fn print_processes(mode: OutputMode) {
             for process in &processes {
                 println!("  {:<8} {}", process.pid, process.command);
             }
+            println!("Their DNS servers: {}", dns.join(", "));
             println!(
                 "Return them all to the VPN: {}",
                 sudo_command(&[COMMAND, "--off"])
             );
         }
-        OutputMode::Json => print_success(mode, COMMAND, &SplitTunnelData { processes }, vec![]),
+        OutputMode::Json => {
+            print_success(mode, COMMAND, &SplitTunnelData { dns, processes }, vec![]);
+        }
         OutputMode::Quiet => {}
     }
 }

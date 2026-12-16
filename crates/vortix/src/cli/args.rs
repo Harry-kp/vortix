@@ -333,10 +333,10 @@ pub enum Commands {
     /// Run a program outside the VPN (Linux)
     ///
     /// Everything the program and the programs it starts send leaves through
-    /// the normal network, also while the kill switch blocks; everything else
-    /// stays in the VPN. Run it without sudo: the program runs as you, and
-    /// Vortix asks for your password for the part that needs root. Without a
-    /// program, lists what runs outside the VPN.
+    /// the normal network, also while the kill switch blocks, and so do its
+    /// DNS lookups; everything else stays in the VPN. Run it without sudo: the
+    /// program runs as you, and Vortix asks for your password for the part that
+    /// needs root. Without a program, lists what runs outside the VPN.
     ///
     /// A program that is already open usually hands over to its running copy,
     /// which stays in the VPN: close it first, or move it with --pid.
@@ -345,30 +345,13 @@ pub enum Commands {
     ///     vortix split-tunnel firefox            Run Firefox outside the VPN
     ///     vortix split-tunnel -d steam           Start it and return to the shell
     ///     vortix split-tunnel curl -4 ifconfig.me   Arguments go to the program
+    ///     vortix split-tunnel --dns cloudflare firefox   Pick the DNS server
     ///     sudo vortix split-tunnel --pid 1234    Move a running program out
     ///     vortix split-tunnel                    List programs outside the VPN
     ///     sudo vortix split-tunnel --off         Return them all to the VPN
     #[command(name = "split-tunnel")]
     #[command(verbatim_doc_comment)]
-    SplitTunnel {
-        /// Start the program in the background and return at once
-        #[arg(short, long, requires = "program")]
-        detach: bool,
-
-        /// Move a running process out of the VPN; connections it already has
-        /// stay where they are
-        #[arg(long, value_name = "PID", conflicts_with_all = ["program", "off"])]
-        pid: Option<u32>,
-
-        /// Return every program to the VPN and remove Vortix's split-tunnel
-        /// rules
-        #[arg(long, conflicts_with = "program")]
-        off: bool,
-
-        /// The program to run, then its arguments
-        #[arg(trailing_var_arg = true, value_name = "PROGRAM", value_hint = ValueHint::CommandWithArguments)]
-        program: Vec<std::ffi::OsString>,
-    },
+    SplitTunnel(SplitTunnelArgs),
 
     /// Connect a profile when the computer starts
     ///
@@ -448,6 +431,38 @@ pub enum Commands {
         /// Target shell
         shell: clap_complete::Shell,
     },
+}
+
+#[derive(clap::Args, Debug)]
+pub struct SplitTunnelArgs {
+    /// Start the program in the background and return at once
+    #[arg(short, long, requires = "program")]
+    pub detach: bool,
+
+    /// DNS servers for every program outside the VPN: network (the ones your
+    /// router or provider gave this computer), cloudflare, or IP addresses
+    /// separated by commas. Kept until changed or --off [default: network]
+    #[arg(long, value_name = "SERVERS", conflicts_with = "off")]
+    pub dns: Option<crate::platform::SplitDns>,
+
+    /// Move a running process out of the VPN; connections it already has, and
+    /// its DNS lookups, stay where they are
+    #[arg(long, value_name = "PID", conflicts_with_all = ["program", "off"])]
+    pub pid: Option<u32>,
+
+    /// Return every program to the VPN and remove Vortix's split-tunnel
+    /// rules
+    #[arg(long, conflicts_with = "program")]
+    pub off: bool,
+
+    /// The Vortix that asked `sudo` for this one, whose environment the
+    /// program gets
+    #[arg(long, hide = true, requires = "program")]
+    pub caller: Option<u32>,
+
+    /// The program to run, then its arguments
+    #[arg(trailing_var_arg = true, value_name = "PROGRAM", value_hint = ValueHint::CommandWithArguments)]
+    pub program: Vec<std::ffi::OsString>,
 }
 
 /// What `vortix import` was given: one path, or `netbird` and its server.
@@ -665,19 +680,23 @@ mod tests {
     fn split_tunnel_leaves_the_programs_arguments_alone() {
         let args = parse(&["vortix", "split-tunnel", "-d", "curl", "-d", "x", "--json"]);
         assert!(!args.json);
-        let Some(Commands::SplitTunnel {
-            detach, program, ..
-        }) = args.command
-        else {
+        let Some(Commands::SplitTunnel(split)) = args.command else {
             panic!("expected SplitTunnel");
         };
-        assert!(detach);
-        assert_eq!(program, ["curl", "-d", "x", "--json"]);
+        assert!(split.detach);
+        assert_eq!(split.program, ["curl", "-d", "x", "--json"]);
+        let args = parse(&["vortix", "split-tunnel", "--dns", "9.9.9.9,::1", "ls"]);
+        let Some(Commands::SplitTunnel(split)) = args.command else {
+            panic!("expected SplitTunnel");
+        };
+        assert_eq!(split.dns.unwrap().0, ["9.9.9.9", "::1"]);
         for wrong in [
             &["vortix", "split-tunnel", "-d"][..],
             &["vortix", "split-tunnel", "--off", "curl"],
             &["vortix", "split-tunnel", "--off", "--pid", "1"],
             &["vortix", "split-tunnel", "--pid", "1", "curl"],
+            &["vortix", "split-tunnel", "--dns", "dns.example", "curl"],
+            &["vortix", "split-tunnel", "--dns", "network", "--off"],
         ] {
             parse_err(wrong);
         }

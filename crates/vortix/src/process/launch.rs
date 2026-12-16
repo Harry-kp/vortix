@@ -7,12 +7,14 @@ use std::process::{Command, Stdio};
 
 use super::ProcessCredentials;
 
-/// A user's program, run with this process's environment plus `env`.
+/// A user's program.
 #[derive(Debug)]
 pub struct Launch {
     pub program: OsString,
     pub args: Vec<OsString>,
-    pub env: Vec<(String, String)>,
+    pub env: Vec<(OsString, OsString)>,
+    /// `env` is everything the program gets, not added to this process's own.
+    pub env_clear: bool,
     /// Root gives up its privileges for these before the program starts.
     pub run_as: Option<ProcessCredentials>,
 }
@@ -20,7 +22,11 @@ pub struct Launch {
 impl Launch {
     fn command(self) -> Command {
         let mut command = Command::new(self.program);
-        command.args(self.args).envs(self.env);
+        command.args(self.args);
+        if self.env_clear {
+            command.env_clear();
+        }
+        command.envs(self.env);
         if let Some(user) = self.run_as {
             // SAFETY: runs between fork and exec, and only makes syscalls on
             // values prepared here.
@@ -64,12 +70,17 @@ impl Launch {
 }
 
 /// Run this same binary as root through `sudo`, which may ask for a password
-/// on the terminal; whether it succeeded.
-pub fn rerun_as_root(args: &[&str]) -> io::Result<bool> {
+/// on the terminal, and return its exit code.
+pub fn rerun_as_root(args: &[OsString]) -> io::Result<i32> {
+    use std::os::unix::process::ExitStatusExt as _;
+    // Ctrl-C is for the program. Not ignored: the program would inherit that.
+    super::handle_termination(&[libc::SIGINT, libc::SIGQUIT]);
     let status = Command::new("sudo")
         .arg("--")
         .arg(std::env::current_exe()?)
         .args(args)
         .status()?;
-    Ok(status.success())
+    Ok(status
+        .code()
+        .unwrap_or_else(|| 128 + status.signal().unwrap_or_default()))
 }

@@ -266,14 +266,15 @@ stays in:
 vortix split-tunnel firefox              # run it outside the VPN
 vortix split-tunnel -d steam             # --detach: start it and return to the shell
 vortix split-tunnel curl -4 ifconfig.me  # everything after the program goes to the program
+vortix split-tunnel --dns cloudflare firefox   # pick the DNS server (default: your network's)
 sudo vortix split-tunnel --pid 1234      # move a running program out
 vortix split-tunnel                      # list what runs outside
 sudo vortix split-tunnel --off           # return them all and remove the rules
 ```
 
-Run it without `sudo`: Vortix asks for your password for the one step that needs root, then
-becomes the program, which keeps your user, environment, terminal and exit code. If that step
-fails, the program does not start. With `sudo`, the program still runs as you, but without the
+Run it without `sudo`: Vortix asks for your password, sets things up as root and then starts the
+program as you, with your environment, folder, terminal and exit code. If the setup fails, the
+program does not start. With `sudo`, the program still runs as you, but without the
 environment `sudo` drops.
 
 - It covers the program and everything it starts, over IPv4 and IPv6, before and after a tunnel
@@ -284,10 +285,19 @@ environment `sudo` drops.
 - **A program that is already open** often hands a second launch to its running copy, as browsers
   do, and that copy stays in the VPN. Close it first, or use `--pid`, which moves only
   connections opened from then on. The same goes for programs a system service starts for it.
-- **DNS lookups mostly stay in the VPN.** Programs ask `systemd-resolved` or the VPN's own DNS
-  server, which answer through the tunnel, so names resolve as they do for every other program,
-  and not at all while the kill switch blocks with no tunnel up. A program with its own DNS, such
-  as a browser's DNS over HTTPS, sends its lookups outside.
+- **DNS lookups go outside too**, also while the kill switch blocks, to the servers your router or
+  provider gave this computer. `--dns` picks others: `cloudflare`, IP addresses separated by
+  commas, or `network` for the default. The choice covers every program outside the VPN, running
+  ones too, until you change it or use `--off`. Vortix does this by giving the program its own
+  `/etc/resolv.conf` and hiding `systemd-resolved` from it. These lookups are not encrypted, and
+  whoever runs the network and the DNS server sees them. If Vortix finds no server for your
+  network, it uses Cloudflare.
+- **Lookups that still go through the VPN:** those of a program moved with `--pid`, and of one that
+  asks `systemd-resolved` over D-Bus. Where `/etc/resolv.conf` is a plain file (no
+  `systemd-resolved`), a running program also returns to the VPN's DNS when the system replaces
+  that file, for example on a network change; restart the program.
+- After another network gives this computer new DNS servers, Vortix picks them up the next time it
+  starts a split program or changes a tunnel.
 - After `--off`, connections the programs had open stop working; they reconnect through the VPN.
 - With an OpenVPN tunnel, or a WireGuard tunnel that routes only some networks, changing networks
   can leave split programs offline until Vortix next runs: start any program with

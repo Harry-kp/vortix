@@ -903,6 +903,39 @@ impl SocketStatus {
     }
 }
 
+/// The DNS servers programs outside the VPN use; empty for the ones the
+/// physical network gave this machine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SplitDns(pub Vec<String>);
+
+impl SplitDns {
+    pub const CLOUDFLARE: [&'static str; 3] = ["1.1.1.1", "1.0.0.1", "2606:4700:4700::1111"];
+}
+
+impl std::str::FromStr for SplitDns {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, String> {
+        match value {
+            "network" => Ok(Self(Vec::new())),
+            "cloudflare" => Ok(Self(Self::CLOUDFLARE.map(String::from).to_vec())),
+            list => list
+                .split(',')
+                .map(|server| {
+                    server
+                        .parse::<std::net::IpAddr>()
+                        .map(|ip| ip.to_string())
+                        .map_err(|_| {
+                            "use network, cloudflare, or IP addresses separated by commas"
+                                .to_string()
+                        })
+                })
+                .collect::<Result<_, _>>()
+                .map(Self),
+        }
+    }
+}
+
 /// Every address assigned to an interface, as `(interface, address)`.
 #[must_use]
 pub fn interface_addresses() -> Vec<(String, std::net::IpAddr)> {
