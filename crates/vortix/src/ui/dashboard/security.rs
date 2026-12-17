@@ -699,39 +699,31 @@ impl PanelState {
 // ── Render entry point ──────────────────────────────────────────────────────
 
 /// Top-level safety verdict — the answer to "how safe am I right now?".
-/// Rendered as a prominent banner at the top of the panel: bold + colour
-/// for `Protected` / `Partial`, bg-bar with black text for `Exposed`
-/// (the eye-catcher because no VPN is the genuine alarm).
+/// Rendered as a prominent banner at the top of the panel: bold + colour,
+/// and a bg-bar with black text for `Exposed` (the eye-catcher because no
+/// VPN is the genuine alarm).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Verdict {
     Protected,
     Partial,
+    /// No tunnel, and the kill switch drops internet traffic.
+    Blocked,
     Exposed,
 }
 
 impl Verdict {
     fn banner(self) -> Line<'static> {
-        match self {
-            Self::Protected => Line::from(Span::styled(
-                "  PROTECTED",
-                Style::default()
-                    .fg(theme::current().success)
-                    .add_modifier(Modifier::BOLD),
-            )),
-            Self::Partial => Line::from(Span::styled(
-                "  PARTIAL",
-                Style::default()
-                    .fg(theme::current().warning)
-                    .add_modifier(Modifier::BOLD),
-            )),
-            Self::Exposed => Line::from(Span::styled(
+        let theme = theme::current();
+        let (text, style) = match self {
+            Self::Protected => ("  PROTECTED", Style::default().fg(theme.success)),
+            Self::Partial => ("  PARTIAL", Style::default().fg(theme.warning)),
+            Self::Blocked => ("  BLOCKED", Style::default().fg(theme.warning)),
+            Self::Exposed => (
                 " ⚠ EXPOSED ",
-                Style::default()
-                    .bg(theme::current().warning)
-                    .fg(theme::current().text_dark)
-                    .add_modifier(Modifier::BOLD),
-            )),
-        }
+                Style::default().bg(theme.warning).fg(theme.text_dark),
+            ),
+        };
+        Line::from(Span::styled(text, style.add_modifier(Modifier::BOLD)))
     }
 }
 
@@ -756,6 +748,8 @@ pub(super) fn render(frame: &mut Frame, app: &App, area: Rect) {
         verdict_for_protected(app, primary_snap)
     } else if any_tunnels {
         Verdict::Partial
+    } else if app.control_snapshot.kill_switch_state.is_blocking() {
+        Verdict::Blocked
     } else {
         Verdict::Exposed
     };
@@ -784,7 +778,7 @@ pub(super) fn render(frame: &mut Frame, app: &App, area: Rect) {
             let state = collect_state(app, primary_snap, inner.width);
             build_partial_audit(&state)
         }
-        Verdict::Exposed => build_exposed_audit(app, inner.width),
+        Verdict::Blocked | Verdict::Exposed => build_exposed_audit(app, verdict, inner.width),
     };
 
     // Banner sits above body content with a single blank between for breath.
@@ -1211,10 +1205,62 @@ fn build_partial_audit(s: &PanelState) -> Vec<Line<'static>> {
     lines
 }
 
-fn build_exposed_audit(app: &App, inner_width: u16) -> Vec<Line<'static>> {
+fn build_exposed_audit(app: &App, verdict: Verdict, inner_width: u16) -> Vec<Line<'static>> {
     let mut lines = Vec::with_capacity(14);
     let w = inner_width as usize;
 
+    if verdict == Verdict::Blocked {
+        // Nothing reaches the internet, so no address is visible to anyone.
+        lines.push(audit_row("Exit IP", "blocked", Sigil::OkMuted, w));
+        lines.extend(alarm_subline(
+            "no VPN — the kill switch blocks internet traffic",
+            w,
+        ));
+    } else {
+        lines.extend(unmasked_rows(app, w));
+    }
+
+    let location = if constants::is_pending(&app.runtime.location) {
+        "detecting…".to_string()
+    } else {
+        app.runtime.location.clone()
+    };
+    let loc_sigil = if location == "detecting…" {
+        Sigil::NotApplicable
+    } else {
+        Sigil::OkMuted
+    };
+    lines.push(audit_row("Location", &location, loc_sigil, w));
+
+    let dns_value = format_value_with_tag(
+        &app.runtime.dns_server,
+        dns_provider_label(&app.runtime.dns_server),
+        w,
+    );
+    lines.push(audit_row("DNS", &dns_value, Sigil::OkMuted, w));
+
+    lines.push(Line::from(""));
+
+    push_killswitch_row(
+        &mut lines,
+        app.control_snapshot.kill_switch,
+        app.control_snapshot.kill_switch_state,
+        w,
+    );
+    // Only when nothing covers the traffic, and only where it fits whole.
+    if verdict == Verdict::Exposed && CONNECT_HINT.chars().count() <= w {
+        lines.push(Line::from(""));
+        lines.push(Line::from(Span::styled(
+            CONNECT_HINT,
+            Style::default().fg(theme::current().text_secondary),
+        )));
+    }
+
+    lines
+}
+
+fn unmasked_rows(app: &App, w: usize) -> Vec<Line<'static>> {
+    let mut lines = Vec::with_capacity(5);
     // In EXPOSED both Real IP and Exit IP resolve to the same value
     // (no tunnel masking anything). Showing both rows side-by-side
     // with the same IP IS the alarm visualization: "your exit IP IS
@@ -1262,43 +1308,6 @@ fn build_exposed_audit(app: &App, inner_width: u16) -> Vec<Line<'static>> {
         "no VPN — your real IPv4 is visible"
     };
     lines.extend(alarm_subline(alarm, w));
-
-    let location = if constants::is_pending(&app.runtime.location) {
-        "detecting…".to_string()
-    } else {
-        app.runtime.location.clone()
-    };
-    let loc_sigil = if location == "detecting…" {
-        Sigil::NotApplicable
-    } else {
-        Sigil::OkMuted
-    };
-    lines.push(audit_row("Location", &location, loc_sigil, w));
-
-    let dns_value = format_value_with_tag(
-        &app.runtime.dns_server,
-        dns_provider_label(&app.runtime.dns_server),
-        w,
-    );
-    lines.push(audit_row("DNS", &dns_value, Sigil::OkMuted, w));
-
-    lines.push(Line::from(""));
-
-    push_killswitch_row(
-        &mut lines,
-        app.control_snapshot.kill_switch,
-        app.control_snapshot.kill_switch_state,
-        w,
-    );
-    // Shown only where it fits whole, so a short panel sheds it as one row.
-    if CONNECT_HINT.chars().count() <= w {
-        lines.push(Line::from(""));
-        lines.push(Line::from(Span::styled(
-            CONNECT_HINT,
-            Style::default().fg(theme::current().text_secondary),
-        )));
-    }
-
     lines
 }
 
@@ -1678,7 +1687,7 @@ mod tests {
         let mut app = App::new_test();
         app.runtime.public_ip.clone_from(&detecting);
         app.runtime.dns_server = detecting;
-        let lines = build_exposed_audit(&app, 40);
+        let lines = build_exposed_audit(&app, Verdict::Exposed, 40);
         for label in ["Real IP", "DNS"] {
             assert!(row_named(&lines, label).contains("checking…"), "{label}");
             assert_ne!(sigil_of(&lines, label), "✓", "{label}");
@@ -1691,7 +1700,7 @@ mod tests {
         let mut app = App::new_test();
         app.runtime.public_ip = constants::MSG_UNAVAILABLE.to_string();
         app.runtime.location = constants::MSG_UNKNOWN.to_string();
-        let lines = build_exposed_audit(&app, 40);
+        let lines = build_exposed_audit(&app, Verdict::Exposed, 40);
         for label in ["Real IP", "Location"] {
             assert_eq!(
                 sigil_of(&lines, label),
@@ -1726,12 +1735,39 @@ mod tests {
             let snapshot = std::sync::Arc::make_mut(&mut app.control_snapshot);
             snapshot.kill_switch = mode;
             snapshot.kill_switch_state = state;
-            let lines = build_exposed_audit(&app, 40);
+            let lines = build_exposed_audit(&app, Verdict::Exposed, 40);
             let row = row_named(&lines, "Killswitch");
             assert!(row.contains(value), "{row}");
             let (sigil, _) = killswitch_visuals(mode, state);
             assert_eq!(sigil_of(&lines, "Killswitch"), sigil.glyph(), "{row}");
         }
+    }
+
+    /// With no tunnel and the kill switch blocking, nothing reaches the internet: the Guard
+    /// must not say the real address is visible. A failed firewall blocks nothing.
+    #[test]
+    fn a_blocking_kill_switch_without_a_vpn_reads_blocked() {
+        let mut app = App::new_test();
+        app.runtime.public_ipv6 = Some("2001:db8::1".to_string());
+        for (state, banner) in [
+            (KillSwitchState::Blocking, "BLOCKED"),
+            (KillSwitchState::Degraded, "EXPOSED"),
+        ] {
+            let snapshot = std::sync::Arc::make_mut(&mut app.control_snapshot);
+            snapshot.kill_switch = KillSwitchMode::AlwaysOn;
+            snapshot.kill_switch_state = state;
+            let out = render_to_string(&app, 80, 24);
+            let blocked = banner == "BLOCKED";
+            assert!(out.contains(banner), "{out}");
+            assert_eq!(out.contains("blocks internet traffic"), blocked, "{out}");
+            assert_eq!(out.contains("visible"), !blocked, "{out}");
+            assert_eq!(out.contains("2001:db8::1"), !blocked, "{out}");
+        }
+        let blocked = build_exposed_audit(&app, Verdict::Blocked, 60);
+        assert!(!blocked
+            .iter()
+            .map(line_text)
+            .any(|text| text.contains("Connect")));
     }
 
     /// The address the probe last returned is not a statement about now.
@@ -1833,7 +1869,7 @@ mod tests {
     #[test]
     fn the_exposed_explanations_wrap_and_the_advice_shows_only_whole() {
         let text = |width: u16| {
-            let lines = build_exposed_audit(&App::new_test(), width);
+            let lines = build_exposed_audit(&App::new_test(), Verdict::Exposed, width);
             assert!(lines.iter().all(|line| line.width() <= usize::from(width)));
             lines
                 .iter()
@@ -2075,7 +2111,7 @@ mod tests {
     fn a_short_wide_panel_gives_up_the_advice_before_a_row() {
         let mut app = App::new_test();
         app.runtime.public_ipv6 = Some("2001:db8::1".to_string());
-        let lines = compact_to_fit(build_exposed_audit(&app, 60), 8);
+        let lines = compact_to_fit(build_exposed_audit(&app, Verdict::Exposed, 60), 8);
         let text = lines.iter().map(line_text).collect::<Vec<_>>().join("\n");
         assert!(!text.contains("Connect"), "{text}");
         assert!(text.contains("Exit IPv6"), "{text}");

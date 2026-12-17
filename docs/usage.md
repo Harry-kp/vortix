@@ -74,6 +74,7 @@ line is the verdict:
 |---|---|
 | `PROTECTED` | A full tunnel is up, your real address is hidden, DNS goes through the tunnel, the kill switch is on and working, the cipher is not broken, and no app's connections go around the tunnel |
 | `PARTIAL` | A tunnel is up but one of those checks fails, or only split tunnels are up |
+| `BLOCKED` | No tunnel is up and the kill switch blocks internet traffic, so sites see nothing |
 | `⚠ EXPOSED` | No tunnel is up: sites see your real address |
 
 Each row ends in a mark: `✓` fine, `⚠` needs attention, `✗` a problem, `─` not applicable, not
@@ -102,7 +103,7 @@ The footer gives the age of the readings (`Updated 12s ago`); a reading too old 
 `f` turns Details over to show where the focused profile's traffic goes, Security over to
 show why its verdict says what it does, and Throughput over to the apps using each tunnel.
 Details has `[f] routes & peers` in its bottom border once the focused profile is connected;
-Security has `[f] why` when the verdict is `PARTIAL` or `EXPOSED`; Throughput has `[f] apps`
+Security has `[f] why` when the verdict is not `PROTECTED`; Throughput has `[f] apps`
 while a tunnel is up.
 
 - **Routes & peers** (Details): the focused profile's tunnel, the same layout for every VPN,
