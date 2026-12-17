@@ -677,6 +677,9 @@ impl App {
                             || matches!(tunnel.protocol, crate::profile::ProtocolKind::Mesh(_))
                     });
                 let safe_to_cache = self.no_tunnel_on_egress() || no_tunnel_routes_v6;
+                let no_ipv6 = safe_to_cache
+                    && observed.is_none()
+                    && !crate::control::apps::blocks(&self.control_snapshot);
                 if safe_to_cache {
                     if let Some(ref ip) = observed {
                         let changed = self.runtime.real_ipv6.as_deref() != Some(ip.as_str());
@@ -689,8 +692,18 @@ impl App {
                             crate::telemetry::ip_cache::save_ipv6(&self.runtime.config_dir, ip);
                         }
                         self.runtime.real_ipv6_from_cache = false;
+                    } else if no_ipv6
+                        && self.runtime.no_ipv6_last_check
+                        && self.runtime.real_ipv6.take().is_some()
+                    {
+                        // Two lookups in a row on these routes reached the network
+                        // and found no IPv6: a kept address is another network's,
+                        // or a tunnel's exit saved by mistake.
+                        self.runtime.real_ipv6_from_cache = false;
+                        crate::telemetry::ip_cache::clear_ipv6(&self.runtime.config_dir);
                     }
                 }
+                self.runtime.no_ipv6_last_check = no_ipv6;
                 // As for IPv4: only a tunnel that carries the internet should change it.
                 if self.primary_id().is_some() {
                     if let (Some(real), Some(public)) = (&self.runtime.real_ipv6, &observed) {
@@ -977,19 +990,20 @@ impl App {
     }
 }
 
-/// Whether an interface name is a tunnel device.
+/// Whether an interface is a tunnel device.
 ///
 /// The real-IP gate proves Vortix owns no tunnel, which is not the same as
 /// there being none: a VPN started outside Vortix still carries the egress,
 /// and caching then records that VPN's exit as the user's real address.
-/// Naming is the only signal available here, and it is the same vocabulary
-/// the platform layer creates these devices with.
+/// `wg-quick` names a device after its config file, so the device's type is
+/// checked as well as the usual names.
 fn interface_is_tunnel(name: &str) -> bool {
     const TUNNEL_PREFIXES: [&str; 6] = ["utun", "tun", "tap", "wg", "ipsec", "ppp"];
     let name = name.trim();
     TUNNEL_PREFIXES
         .iter()
         .any(|prefix| name.starts_with(prefix))
+        || crate::platform::is_tunnel_device(name)
 }
 
 impl App {

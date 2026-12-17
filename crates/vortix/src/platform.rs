@@ -89,6 +89,21 @@ pub fn available_network_interfaces() -> Vec<String> {
     }
 }
 
+/// Whether `interface` is a tunnel device by its type, not its name. On
+/// macOS every tunnel is a `utun`, so the name already says it.
+#[must_use]
+pub fn is_tunnel_device(interface: &str) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        crate::linux::interface::is_tunnel_device(interface)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = interface;
+        false
+    }
+}
+
 /// Read the `release` field from `libc::uname` — equivalent to `uname -r`.
 ///
 /// Replaces the shell-out to `uname` in `get_os_info`. Pure libc; no

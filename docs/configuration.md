@@ -30,7 +30,7 @@ Every file Vortix writes there is owned by you and private, including under `sud
 ├── killswitch.state   the saved kill-switch mode
 ├── lifecycle.lock     held while a Vortix session or command manages VPN state
 ├── real-ip.cache      last seen address without a VPN
-└── real-ipv6.cache
+└── real-ipv6.cache    the same for IPv6; removed when two checks in a row find no IPv6 outside the VPN
 ```
 
 ## `config.toml`

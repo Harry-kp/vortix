@@ -1217,7 +1217,8 @@ fn build_exposed_audit(app: &App, inner_width: u16) -> Vec<Line<'static>> {
     // VPN started outside Vortix still carries the egress, which made this
     // panel present that VPN's exit address as the reader's real IP. The
     // equality is only an alarm when it is genuinely unmasked traffic.
-    let exposed_ip = if app.default_route_is_tunnel() {
+    let outside_vpn = app.default_route_is_tunnel();
+    let exposed_ip = if outside_vpn {
         String::new()
     } else {
         app.runtime.public_ip.clone()
@@ -1228,6 +1229,7 @@ fn build_exposed_audit(app: &App, inner_width: u16) -> Vec<Line<'static>> {
         .real_ipv6
         .as_deref()
         .or(app.runtime.public_ipv6.as_deref())
+        .filter(|_| !outside_vpn)
         .map(str::to_string);
     let real_label = if v6_ip.is_some() {
         "Real IPv4"
@@ -1825,6 +1827,18 @@ mod tests {
             wide.contains("Connect to a profile to protect this traffic."),
             "{wide}"
         );
+    }
+
+    /// With no Vortix tunnel but a VPN on the default route, the IPv6 seen is that VPN's
+    /// exit, and a kept one may be too; neither is shown as the reader's own, as for IPv4.
+    #[test]
+    fn an_outside_vpns_ipv6_is_not_shown_as_the_real_one() {
+        let mut app = App::new_test();
+        std::sync::Arc::make_mut(&mut app.control_snapshot).default_route = Some("wg0".into());
+        app.runtime.public_ipv6 = Some("2001:db8::2".to_string());
+        app.runtime.real_ipv6 = Some("2001:db8::1".to_string());
+        let out = render_to_string(&app, 40, 24);
+        assert!(!out.contains("2001:db8::"), "{out}");
     }
 
     /// Two alarms at 80×24 (an IPv4-only tunnel on an IPv6 network, kill switch off) overflowed

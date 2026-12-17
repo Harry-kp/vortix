@@ -43,6 +43,9 @@ pub struct VpnRuntime {
     pub real_ip_from_cache: bool,
     /// Same, for `real_ipv6`.
     pub real_ipv6_from_cache: bool,
+    /// The last IPv6 lookup on the current routes reached the network outside
+    /// the tunnels and found no IPv6.
+    pub no_ipv6_last_check: bool,
     pub last_ipv6_check: Option<Instant>,
     /// When the public-address probe last landed — the observation behind
     /// `public_ip`, `isp` and `location`.
@@ -149,6 +152,7 @@ impl VpnRuntime {
             real_ipv6: None,
             real_ip_from_cache: false,
             real_ipv6_from_cache: false,
+            no_ipv6_last_check: false,
             last_ipv6_check: None,
             last_egress_check: None,
             last_dns_check: None,
@@ -299,6 +303,7 @@ impl App {
         self.runtime.isp.clone_from(&detecting);
         self.runtime.location = detecting;
         self.runtime.public_ipv6 = None;
+        self.runtime.no_ipv6_last_check = false;
         self.runtime.last_egress_check = None;
         self.runtime.telemetry_epoch += 1;
         self.restart_apps();

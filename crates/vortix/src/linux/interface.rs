@@ -83,6 +83,16 @@ fn is_kernel_wireguard(uevent: &str) -> bool {
     uevent.lines().any(|line| line == "DEVTYPE=wireguard")
 }
 
+/// A kernel `WireGuard` or tun/tap device (`OpenVPN`, `wireguard-go`),
+/// whatever it is called.
+#[must_use]
+pub fn is_tunnel_device(interface: &str) -> bool {
+    let device = std::path::Path::new("/sys/class/net").join(interface);
+    device.join("tun_flags").exists()
+        || std::fs::read_to_string(device.join("uevent"))
+            .is_ok_and(|uevent| is_kernel_wireguard(&uevent))
+}
+
 /// Read the MTU value for `interface` from `/sys/class/net/<iface>/mtu`.
 ///
 /// Returns the MTU as a String (e.g. `"1420"`), trimmed of trailing

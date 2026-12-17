@@ -71,6 +71,10 @@ pub fn save_ipv6(config_dir: &Path, ip: &str) {
     save_to(config_dir, REAL_IPV6_CACHE_FILE, ip);
 }
 
+pub fn clear_ipv6(config_dir: &Path) {
+    let _ = std::fs::remove_file(config_dir.join(REAL_IPV6_CACHE_FILE));
+}
+
 fn load_from(config_dir: &Path, file: &str) -> Option<CachedRealIp> {
     let path = config_dir.join(file);
     let content = std::fs::read_to_string(&path).ok()?;
