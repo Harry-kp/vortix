@@ -513,6 +513,47 @@ fn an_ipv6_reading_with_a_mesh_network_up_is_not_taken_as_real() {
     assert_eq!(app.runtime.public_ipv6.as_deref(), Some("2400:6180::1"));
 }
 
+/// A kept real IPv6 (here a tunnel's exit saved by mistake) is dropped, with
+/// its cache, once two lookups in a row on the same routes find no IPv6;
+/// otherwise a later tunnel showing that address reads as a leak for up to a
+/// day. A single empty lookup, or one a VPN-only kill switch stopped, proves
+/// nothing.
+#[test]
+fn no_ipv6_outside_the_tunnels_drops_the_kept_real_ipv6() {
+    use crate::control::{killswitch::KillSwitchMode, Snapshot};
+    use crate::telemetry::{ip_cache, TelemetryUpdate};
+    let dir = crate::config::owned_file::private_tempdir();
+    let mut app = test_app();
+    app.runtime.config_dir = dir.path().to_path_buf();
+    app.runtime.scanner_first_tick_done = true;
+    ip_cache::save_ipv6(dir.path(), "2001:db8::2");
+    app.runtime.real_ipv6 = Some("2001:db8::2".to_string());
+    app.runtime.real_ipv6_from_cache = true;
+    let no_ipv6 = || Message::Telemetry(TelemetryUpdate::PublicIpv6(None));
+    let kill_switch = |kill_switch| {
+        std::sync::Arc::new(Snapshot {
+            kill_switch,
+            ..Snapshot::default()
+        })
+    };
+
+    app.handle_message(no_ipv6());
+    app.apply_control_snapshot(kill_switch(KillSwitchMode::AlwaysOn));
+    app.handle_message(no_ipv6());
+    app.handle_message(no_ipv6());
+    app.apply_control_snapshot(kill_switch(KillSwitchMode::Off));
+    app.handle_message(no_ipv6());
+    app.refresh_telemetry();
+    app.handle_message(no_ipv6());
+    assert_eq!(app.runtime.real_ipv6.as_deref(), Some("2001:db8::2"));
+
+    app.handle_message(no_ipv6());
+
+    assert_eq!(app.runtime.real_ipv6, None);
+    assert!(!app.runtime.real_ipv6_from_cache);
+    assert_eq!(ip_cache::load_ipv6(dir.path()), None);
+}
+
 #[test]
 fn test_publicipv6_clears_when_probe_returns_none() {
     use crate::telemetry::TelemetryUpdate;
