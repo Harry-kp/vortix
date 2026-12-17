@@ -421,12 +421,17 @@ pub fn install_hint(pkg: &str) -> String {
         }
     }
     match pkg {
-        // systemd-resolved is managing DNS — need the systemd-provided shim.
+        // systemd-resolved owns /etc/resolv.conf, so Vortix needs its `resolvectl`.
         // `openresolv` will NOT work here (causes "signature mismatch").
         "resolvconf (systemd)" => "\
-sudo apt install systemd-resolved  # Debian/Ubuntu (provides resolvconf shim)\n\
-sudo pacman -S systemd-resolvconf  # Arch\n\
+sudo apt install systemd-resolved  # Debian/Ubuntu (provides resolvectl)\n\
+sudo pacman -S systemd             # Arch (resolvectl ships with systemd)\n\
 sudo dnf install systemd-resolved  # Fedora"
+            .to_string(),
+        // systemd-resolved runs but /etc/resolv.conf bypasses it, and its
+        // `resolvconf` shim cannot carry Vortix's records: hand DNS to resolved.
+        "systemd-resolved (resolv.conf points elsewhere)" => "\
+systemctl is-active --quiet systemd-resolved && sudo ln -sf /run/systemd/resolve/stub-resolv.conf /etc/resolv.conf"
             .to_string(),
         // Non-systemd system — standalone openresolv works fine.
         "resolvconf" => "\
@@ -541,6 +546,7 @@ pub fn check_dependencies(
                     .as_ref()
                     .is_some_and(crate::wireguard::parser::WgParsedProfile::has_dns),
                 resolvectl_path_available: crate::linux::dns::use_resolvectl_path(),
+                resolved_running: crate::linux::dns::resolved_running(),
                 resolvconf_works: crate::linux::dns::resolvconf_works(),
                 is_systemd_resolved: crate::linux::dns::is_systemd_resolved(),
             }) {
@@ -593,7 +599,7 @@ pub fn check_dependencies(
 }
 
 /// Inputs to the `WireGuard` DNS-shim missing-dep decision. Wrapping the
-/// four booleans in a struct keeps the call-site readable (named fields)
+/// five booleans in a struct keeps the call-site readable (named fields)
 /// and dodges the `fn_params_excessive_bools` lint while staying purely
 /// declarative — no behavior moves into the struct itself.
 #[derive(Debug, Clone, Copy)]
@@ -602,6 +608,7 @@ pub fn check_dependencies(
 pub(crate) struct WireguardDnsGateInputs {
     pub has_dns_directive: bool,
     pub resolvectl_path_available: bool,
+    pub resolved_running: bool,
     pub resolvconf_works: bool,
     pub is_systemd_resolved: bool,
 }
@@ -609,9 +616,9 @@ pub(crate) struct WireguardDnsGateInputs {
 /// Pure decision logic for the `WireGuard` DNS-shim missing-dep label on Linux.
 ///
 /// Returns `Some(label)` when the user must install a DNS-management shim,
-/// `None` when the connect can proceed. Split out so the four-quadrant
+/// `None` when the connect can proceed. Split out so the
 /// gate can be unit-tested without depending on host state (each input
-/// helper — `is_systemd_resolved`, `resolvconf_works`, `resolvectl_works`
+/// helper — `is_systemd_resolved`, `resolvconf_works`, `resolved_running`
 /// — probes real OS state and would make these tests host-dependent).
 #[must_use]
 #[cfg(target_os = "linux")] // xtask:allow-platform-cfg: gate decision is Linux-only DNS plumbing
@@ -628,6 +635,8 @@ pub(crate) fn wireguard_dns_missing_dep(inputs: WireguardDnsGateInputs) -> Optio
     Some(
         if inputs.is_systemd_resolved {
             "resolvconf (systemd)"
+        } else if inputs.resolved_running {
+            "systemd-resolved (resolv.conf points elsewhere)"
         } else {
             "resolvconf"
         }
@@ -668,6 +677,7 @@ mod dns_gate_tests {
         WireguardDnsGateInputs {
             has_dns_directive,
             resolvectl_path_available,
+            resolved_running: resolvectl_path_available,
             resolvconf_works,
             is_systemd_resolved,
         }
@@ -717,6 +727,25 @@ mod dns_gate_tests {
         // Classic missing-resolvconf on a non-resolved Linux host.
         assert_eq!(
             wireguard_dns_missing_dep(inputs(true, false, false, false)),
+            Some("resolvconf".to_string())
+        );
+    }
+
+    #[test]
+    fn resolved_running_but_bypassed_asks_to_hand_it_resolv_conf() {
+        // systemd's `resolvconf` shim cannot list records, so it does not count as
+        // `resolvconf`; with resolved running the fix is to point resolv.conf at it.
+        let gate = |resolved_running| WireguardDnsGateInputs {
+            resolved_running,
+            ..inputs(true, false, false, false)
+        };
+        assert_eq!(
+            wireguard_dns_missing_dep(gate(true)),
+            Some("systemd-resolved (resolv.conf points elsewhere)".to_string())
+        );
+        // `resolvectl` alone (Arch ships it with systemd) is not a running resolved.
+        assert_eq!(
+            wireguard_dns_missing_dep(gate(false)),
             Some("resolvconf".to_string())
         );
     }

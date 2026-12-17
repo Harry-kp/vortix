@@ -209,6 +209,13 @@ On macOS, `cannot read macOS dynamic-store key` or `cannot list macOS dynamic-st
 means macOS failed a read of its network settings store, so Vortix did not change or restore
 DNS. Reconnect, or disconnect again, once the network has settled.
 
+**`Missing dependencies: systemd-resolved (resolv.conf points elsewhere)`.** systemd-resolved
+is running, but `/etc/resolv.conf` is a plain file that does not send lookups to it, and there
+is no working `resolvconf` (systemd's shim does not count: it cannot list Vortix's DNS records).
+Point the file at systemd-resolved, then connect again:
+`systemctl is-active --quiet systemd-resolved && sudo ln -sf /run/systemd/resolve/stub-resolv.conf /etc/resolv.conf`.
+If `/etc/resolv.conf` is unchanged afterwards, systemd-resolved is stopped: start it first.
+
 ## Connecting at boot
 
 **The profile doesn't connect after a reboot.** Check the unit's log: `journalctl -u
