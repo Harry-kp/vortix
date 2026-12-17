@@ -62,7 +62,7 @@ pub enum HelpTab {
     /// Sigil reference for the Security Guard panel and sidebar.
     Sigils,
     /// Security Guard panel reference: what each row checks, what the
-    /// headline states (EXPOSED / BLOCKED / PARTIAL / PROTECTED) mean, when to
+    /// headline states (EXPOSED / BLOCKED / OTHER VPN / PARTIAL / PROTECTED) mean, when to
     /// worry vs ignore.
     Guard,
 }

@@ -1007,18 +1007,20 @@ fn interface_is_tunnel(name: &str) -> bool {
 }
 
 impl App {
-    /// Whether the kernel's last observed default route leaves through a
-    /// tunnel device, managed by Vortix or not.
     /// Whether a public-IP reading is the real address: no tunnel in any
     /// phase (a connecting one already carries routes), none outside Vortix,
-    /// and the default route is not on a tunnel.
+    /// and the default route is not on a tunnel, nor unread since Vortix
+    /// stopped the tunnel it went through (a VPN underneath may carry it).
     pub(crate) fn no_tunnel_on_egress(&self) -> bool {
         self.runtime.scanner_first_tick_done
             && self.control_snapshot.tunnels.is_empty()
             && self.control_snapshot.external.is_empty()
+            && !self.control_snapshot.default_route_stale
             && !self.default_route_is_tunnel()
     }
 
+    /// Whether the kernel's last observed default route leaves through a
+    /// tunnel device, managed by Vortix or not.
     pub(crate) fn default_route_is_tunnel(&self) -> bool {
         self.control_snapshot
             .default_route
