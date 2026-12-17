@@ -303,11 +303,17 @@ fn tagged_if_it_fits(value: &str, tag: &str, inner_width: usize) -> String {
 
 /// Value color is derived from the sigil so each row reads as one unit.
 fn audit_row(label: &str, value: &str, sigil: Sigil, inner_width: usize) -> Line<'static> {
-    // A success mark belongs to a value, never to one still being looked up.
-    let (value, sigil) = match (constants::is_pending(value), sigil) {
-        (true, Sigil::OkMuted) => ("checking…", Sigil::NotApplicable),
-        (true, sigil) => ("checking…", sigil),
-        (false, sigil) => (value, sigil),
+    // A success mark belongs to a value, never to one still being looked up or not found.
+    let sigil = match sigil {
+        Sigil::OkMuted if constants::is_unknown(value) || value == constants::MSG_UNAVAILABLE => {
+            Sigil::NotApplicable
+        }
+        sigil => sigil,
+    };
+    let value = if constants::is_pending(value) {
+        "checking…"
+    } else {
+        value
     };
     let label_col = if label_width(inner_width) == LABEL_COLUMN_WIDTH {
         format!("{label:<10}: ")
@@ -1676,6 +1682,22 @@ mod tests {
         for label in ["Real IP", "DNS"] {
             assert!(row_named(&lines, label).contains("checking…"), "{label}");
             assert_ne!(sigil_of(&lines, label), "✓", "{label}");
+        }
+    }
+
+    /// A lookup that found nothing is not a fine value either.
+    #[test]
+    fn a_value_not_found_has_no_tick() {
+        let mut app = App::new_test();
+        app.runtime.public_ip = constants::MSG_UNAVAILABLE.to_string();
+        app.runtime.location = constants::MSG_UNKNOWN.to_string();
+        let lines = build_exposed_audit(&app, 40);
+        for label in ["Real IP", "Location"] {
+            assert_eq!(
+                sigil_of(&lines, label),
+                Sigil::NotApplicable.glyph(),
+                "{label}"
+            );
         }
     }
 
