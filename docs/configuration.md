@@ -139,7 +139,8 @@ DNS, and Vortix leaves it alone.
 
 - **macOS:** System Configuration, on the primary network service. When another service
   becomes primary (Wi-Fi to Ethernet), the DNS moves to it and the old service gets its own back.
-- **Linux:** systemd-resolved (per-link, through `resolvectl`), else `resolvconf`. With
+- **Linux:** systemd-resolved (per-link, through `resolvectl`) when `/etc/resolv.conf` is a
+  link to it or a file naming its stub (`127.0.0.53` or `127.0.0.54`), else `resolvconf`. With
   neither, a profile that carries DNS is refused as a missing dependency. NetworkManager and
   `/etc/resolv.conf` are only read, to show the current resolver.
 
