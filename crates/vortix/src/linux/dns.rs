@@ -1199,8 +1199,8 @@ pub(crate) fn resolvconf_works() -> bool {
     if !crate::platform::binary_exists("resolvconf") {
         return false;
     }
-    // Test with `--version` which works with both openresolv and systemd-resolvconf.
-    // `resolvconf -l` (list) is not supported by systemd-resolvconf's shim.
+    // `-l` is what reading a record back runs; systemd's `resolvconf` shim
+    // answers `--version` but refuses `-l`, so it cannot carry this backend.
     //
     // The 10s cap mirrors the OpenVPN version probe: this probe is called from
     // `check_dependencies` before every connect, so a hung subprocess
@@ -1210,8 +1210,7 @@ pub(crate) fn resolvconf_works() -> bool {
     // "resolvconf not available" error path — strictly better than a
     // wedged panel.
     crate::process::run(
-        CommandSpec::oneshot("resolvconf", vec!["--version".into()])
-            .timeout(Duration::from_secs(10)),
+        CommandSpec::oneshot("resolvconf", vec!["-l".into()]).timeout(Duration::from_secs(10)),
     )
     .is_ok_and(|o| o.success())
 }
@@ -1276,6 +1275,11 @@ fn names_resolved_stub(resolv_conf: &str) -> bool {
         crate::control::dns::parse_resolv_conf_server(resolv_conf).as_deref(),
         Some("127.0.0.53" | "127.0.0.54")
     )
+}
+
+/// systemd-resolved is running: it keeps its stub `resolv.conf` only while it is up.
+pub(crate) fn resolved_running() -> bool {
+    std::path::Path::new("/run/systemd/resolve/stub-resolv.conf").exists()
 }
 
 /// Detect whether the kernel has IPv6 disabled.

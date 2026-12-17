@@ -56,7 +56,7 @@ if [[ -L /etc/resolv.conf ]]; then
   echo "SKIP rollback check: systemd-resolved manages DNS here" >&2
   exit 0
 fi
-printf '#!/bin/sh\n[ "$1" = --version ]\n' >"$WORK/resolvconf"
+printf '#!/bin/sh\n[ "$1" = -l ]\n' >"$WORK/resolvconf"
 chmod 755 "$WORK/resolvconf"
 if UP_OUT=$(ip netns exec "$NS_B" env SUDO_USER="$P0_USER" PATH="$WORK:$PATH" \
   "$VX" up p0dns --timeout 8 2>&1); then
