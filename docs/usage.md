@@ -75,6 +75,7 @@ line is the verdict:
 | `PROTECTED` | A full tunnel is up, your real address is hidden, DNS goes through the tunnel, the kill switch is on and working, the cipher is not broken, and no app's connections go around the tunnel |
 | `PARTIAL` | A tunnel is up but one of those checks fails, or only split tunnels are up |
 | `BLOCKED` | No tunnel is up and the kill switch blocks internet traffic, so sites see nothing |
+| `OTHER VPN` | No Vortix tunnel is up, but a VPN started outside Vortix carries your traffic; the Exit rows show its exit address |
 | `⚠ EXPOSED` | No tunnel is up: sites see your real address |
 
 Each row ends in a mark: `✓` fine, `⚠` needs attention, `✗` a problem, `─` not applicable, not

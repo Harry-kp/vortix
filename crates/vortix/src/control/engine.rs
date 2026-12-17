@@ -82,6 +82,8 @@ pub(super) struct Engine {
     up_at: BTreeMap<ProfileId, Instant>,
     /// Profile names by when they last stopped; a scan begun earlier may still see them.
     stopped_at: BTreeMap<String, Instant>,
+    /// The last route read went through a tunnel since stopped; not read again yet.
+    route_stale: bool,
     cancel: BTreeMap<ProfileId, TunnelCancellation>,
     errors: BTreeMap<ProfileId, String>,
     actions: BTreeMap<ProfileId, String>,
@@ -203,6 +205,7 @@ impl Engine {
             live: BTreeMap::new(),
             up_at: BTreeMap::new(),
             stopped_at: BTreeMap::new(),
+            route_stale: false,
             cancel: BTreeMap::new(),
             errors: BTreeMap::new(),
             actions: BTreeMap::new(),
@@ -771,6 +774,12 @@ impl Engine {
         let mut result = result;
         if let Some(previous) = &self.scan {
             keep_unread_networks(&previous.sessions, &mut result.sessions);
+            // A route read before a stop may still go through the stopped tunnel.
+            if self.stopped_at.values().any(|at| *at >= started) {
+                result.default_route = previous.default_route.clone();
+            } else {
+                self.route_stale = false;
+            }
         }
         self.scan = Some(result);
     }
@@ -945,6 +954,17 @@ impl Engine {
         self.up_at.remove(profile_id);
         let name = self.name(profile_id);
         self.stopped_at.insert(name.clone(), Instant::now());
+        // Until the next scan, the last route read is through a tunnel that is gone.
+        let interface = self
+            .state
+            .get(profile_id)
+            .and_then(|tunnel| tunnel.interface.clone());
+        if let Some(scan) = self.scan.as_mut() {
+            if interface.is_some() && scan.default_route.interface() == interface.as_deref() {
+                scan.default_route = DefaultRouteObservation::ProbeFailed;
+                self.route_stale = true;
+            }
+        }
         let restart = self.state.stopped(profile_id);
         self.hook(HookEvent::Disconnected, profile_id);
         if restart.is_some() {
@@ -1365,10 +1385,8 @@ impl Engine {
             kill_switch: self.state.kill_switch,
             kill_switch_state,
             dns,
-            default_route: scan.and_then(|scan| match &scan.default_route {
-                DefaultRouteObservation::Interface(interface) => Some(interface.clone()),
-                _ => None,
-            }),
+            default_route: scan.and_then(|scan| scan.default_route.interface().map(str::to_owned)),
+            default_route_stale: self.route_stale,
             prompts: self.prompts.values().cloned().collect(),
             outcomes: self.outcomes.clone(),
             notices: self.notices.iter().cloned().collect(),
@@ -1736,6 +1754,7 @@ mod tests {
             live: BTreeMap::new(),
             up_at: BTreeMap::new(),
             stopped_at: BTreeMap::new(),
+            route_stale: false,
             cancel: BTreeMap::new(),
             errors: BTreeMap::new(),
             actions: BTreeMap::new(),
@@ -2167,6 +2186,33 @@ mod tests {
         assert!(engine.external.is_empty(), "{:?}", engine.external);
         engine.scanned(seen(), Instant::now());
         assert_eq!(engine.external, vec!["a".to_string()]);
+    }
+
+    /// After a stop, the route read through the stopped tunnel is not published as the
+    /// default route (the Guard would call it another VPN) until a scan begun later reads it.
+    #[test]
+    fn a_stopped_tunnels_route_is_not_published_until_read_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut engine, _rx) = test_engine(dir.path(), vec![ovpn(dir.path(), "a", 5)]);
+        up(&mut engine, "a", 1);
+        let through = || ScannerResult {
+            default_route: DefaultRouteObservation::Interface("utun1".into()),
+            ..ScannerResult::default()
+        };
+        let published = |engine: &mut Engine| {
+            engine.publish();
+            let route = engine.published.default_route.clone();
+            (route, engine.published.default_route_stale)
+        };
+        engine.scanned(through(), Instant::now());
+        assert_eq!(published(&mut engine), (Some("utun1".into()), false));
+        let started = Instant::now();
+        engine.stop(&ProfileId::new("a"));
+        assert_eq!(published(&mut engine), (None, true));
+        engine.scanned(through(), started);
+        assert_eq!(published(&mut engine), (None, true));
+        engine.scanned(through(), Instant::now() + Duration::from_millis(1));
+        assert_eq!(published(&mut engine), (Some("utun1".into()), false));
     }
 
     /// The routes move to the new tunnel before the old one's teardown starts:

@@ -708,6 +708,8 @@ enum Verdict {
     Partial,
     /// No tunnel, and the kill switch drops internet traffic.
     Blocked,
+    /// No Vortix tunnel, but a VPN started outside Vortix owns the default route.
+    OtherVpn,
     Exposed,
 }
 
@@ -718,6 +720,7 @@ impl Verdict {
             Self::Protected => ("  PROTECTED", Style::default().fg(theme.success)),
             Self::Partial => ("  PARTIAL", Style::default().fg(theme.warning)),
             Self::Blocked => ("  BLOCKED", Style::default().fg(theme.warning)),
+            Self::OtherVpn => ("  OTHER VPN", Style::default().fg(theme.warning)),
             Self::Exposed => (
                 " ⚠ EXPOSED ",
                 Style::default().bg(theme.warning).fg(theme.text_dark),
@@ -750,6 +753,8 @@ pub(super) fn render(frame: &mut Frame, app: &App, area: Rect) {
         Verdict::Partial
     } else if app.control_snapshot.kill_switch_state.is_blocking() {
         Verdict::Blocked
+    } else if app.default_route_is_tunnel() {
+        Verdict::OtherVpn
     } else {
         Verdict::Exposed
     };
@@ -778,7 +783,9 @@ pub(super) fn render(frame: &mut Frame, app: &App, area: Rect) {
             let state = collect_state(app, primary_snap, inner.width);
             build_partial_audit(&state)
         }
-        Verdict::Blocked | Verdict::Exposed => build_exposed_audit(app, verdict, inner.width),
+        Verdict::Blocked | Verdict::OtherVpn | Verdict::Exposed => {
+            build_exposed_audit(app, verdict, inner.width)
+        }
     };
 
     // Banner sits above body content with a single blank between for breath.
@@ -1209,15 +1216,43 @@ fn build_exposed_audit(app: &App, verdict: Verdict, inner_width: u16) -> Vec<Lin
     let mut lines = Vec::with_capacity(14);
     let w = inner_width as usize;
 
-    if verdict == Verdict::Blocked {
+    match verdict {
         // Nothing reaches the internet, so no address is visible to anyone.
-        lines.push(audit_row("Exit IP", "blocked", Sigil::OkMuted, w));
-        lines.extend(alarm_subline(
-            "no VPN — the kill switch blocks internet traffic",
-            w,
-        ));
-    } else {
-        lines.extend(unmasked_rows(app, w));
+        Verdict::Blocked => {
+            lines.push(audit_row("Exit IP", "blocked", Sigil::OkMuted, w));
+            lines.extend(alarm_subline(
+                "no VPN — the kill switch blocks internet traffic",
+                w,
+            ));
+        }
+        // Sites see that VPN's exit; the reader's own address is not known here.
+        Verdict::OtherVpn => {
+            let exit_v6 = app.runtime.public_ipv6.as_deref();
+            let label = if exit_v6.is_some() {
+                "Exit IPv4"
+            } else {
+                "Exit IP"
+            };
+            lines.push(audit_row(
+                label,
+                &app.runtime.public_ip,
+                Sigil::NotApplicable,
+                w,
+            ));
+            if let Some(ip6) = exit_v6 {
+                lines.push(audit_row("Exit IPv6", ip6, Sigil::NotApplicable, w));
+            }
+            let vpn = app
+                .control_snapshot
+                .default_route
+                .as_deref()
+                .unwrap_or_default();
+            lines.extend(alarm_subline(
+                &format!("{vpn} carries your traffic; Vortix does not manage it"),
+                w,
+            ));
+        }
+        _ => lines.extend(unmasked_rows(app, w)),
     }
 
     let location = if constants::is_pending(&app.runtime.location) {
@@ -1265,24 +1300,12 @@ fn unmasked_rows(app: &App, w: usize) -> Vec<Line<'static>> {
     // (no tunnel masking anything). Showing both rows side-by-side
     // with the same IP IS the alarm visualization: "your exit IP IS
     // your real IP".
-    // "No tunnel" is Vortix's own bookkeeping, and the kernel can disagree: a
-    // VPN started outside Vortix still carries the egress, which made this
-    // panel present that VPN's exit address as the reader's real IP. The
-    // equality is only an alarm when it is genuinely unmasked traffic.
-    let outside_vpn = app.default_route_is_tunnel();
-    let exposed_ip = if outside_vpn {
-        String::new()
-    } else {
-        app.runtime.public_ip.clone()
-    };
-
+    let exposed_ip = &app.runtime.public_ip;
     let v6_ip = app
         .runtime
         .real_ipv6
         .as_deref()
-        .or(app.runtime.public_ipv6.as_deref())
-        .filter(|_| !outside_vpn)
-        .map(str::to_string);
+        .or(app.runtime.public_ipv6.as_deref());
     let real_label = if v6_ip.is_some() {
         "Real IPv4"
     } else {
@@ -1294,12 +1317,12 @@ fn unmasked_rows(app: &App, w: usize) -> Vec<Line<'static>> {
         "Exit IP"
     };
 
-    lines.push(audit_row(real_label, &exposed_ip, Sigil::OkMuted, w));
-    if let Some(ref ip6) = v6_ip {
+    lines.push(audit_row(real_label, exposed_ip, Sigil::OkMuted, w));
+    if let Some(ip6) = v6_ip {
         lines.push(audit_row("Real IPv6", ip6, Sigil::OkMuted, w));
     }
-    lines.push(audit_row(exit_label, &exposed_ip, Sigil::AlarmWarn, w));
-    if let Some(ref ip6) = v6_ip {
+    lines.push(audit_row(exit_label, exposed_ip, Sigil::AlarmWarn, w));
+    if let Some(ip6) = v6_ip {
         lines.push(audit_row("Exit IPv6", ip6, Sigil::AlarmWarn, w));
     }
     let alarm = if v6_ip.is_some() {
@@ -1887,16 +1910,24 @@ mod tests {
         );
     }
 
-    /// With no Vortix tunnel but a VPN on the default route, the IPv6 seen is that VPN's
-    /// exit, and a kept one may be too; neither is shown as the reader's own, as for IPv4.
+    /// With no Vortix tunnel but a VPN on the default route, the addresses seen are that
+    /// VPN's exit: the Guard names that VPN and never shows an address as the reader's own.
     #[test]
-    fn an_outside_vpns_ipv6_is_not_shown_as_the_real_one() {
+    fn an_outside_vpn_is_named_and_its_exit_not_shown_as_the_real_address() {
         let mut app = App::new_test();
         std::sync::Arc::make_mut(&mut app.control_snapshot).default_route = Some("wg0".into());
         app.runtime.public_ipv6 = Some("2001:db8::2".to_string());
         app.runtime.real_ipv6 = Some("2001:db8::1".to_string());
-        let out = render_to_string(&app, 40, 24);
-        assert!(!out.contains("2001:db8::"), "{out}");
+        let out = render_to_string(&app, 80, 24);
+        assert!(
+            out.contains("OTHER VPN") && out.contains("wg0 carries your traffic"),
+            "{out}"
+        );
+        assert!(
+            out.contains("2001:db8::2") && !out.contains("2001:db8::1"),
+            "{out}"
+        );
+        assert!(!out.contains("Real") && !out.contains("visible"), "{out}");
     }
 
     /// Two alarms at 80×24 (an IPv4-only tunnel on an IPv6 network, kill switch off) overflowed

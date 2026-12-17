@@ -141,6 +141,9 @@ pub struct Snapshot {
     pub kill_switch_state: KillSwitchState,
     pub dns: DnsView,
     pub default_route: Option<String>,
+    /// `default_route` is unknown only because the tunnel it went through was
+    /// stopped; the route underneath has not been read yet.
+    pub default_route_stale: bool,
     pub prompts: Vec<Prompt>,
     pub outcomes: BTreeMap<u64, Outcome>,
     pub notices: Vec<Notice>,

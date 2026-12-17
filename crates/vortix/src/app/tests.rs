@@ -474,10 +474,19 @@ fn test_publicipv6_caches_real_ipv6_when_safe_to_cache() {
     use crate::telemetry::TelemetryUpdate;
     let mut app = test_app();
     app.runtime.scanner_first_tick_done = true;
+    let reading = || {
+        Message::Telemetry(TelemetryUpdate::PublicIpv6(Some(
+            "2401:4900::1".to_string(),
+        )))
+    };
 
-    app.handle_message(Message::Telemetry(TelemetryUpdate::PublicIpv6(Some(
-        "2401:4900::1".to_string(),
-    ))));
+    // Just after a stop, the route underneath (maybe another VPN) is not read yet.
+    std::sync::Arc::make_mut(&mut app.control_snapshot).default_route_stale = true;
+    app.handle_message(reading());
+    assert_eq!(app.runtime.real_ipv6, None);
+
+    std::sync::Arc::make_mut(&mut app.control_snapshot).default_route_stale = false;
+    app.handle_message(reading());
 
     assert_eq!(
         app.runtime.real_ipv6.as_deref(),

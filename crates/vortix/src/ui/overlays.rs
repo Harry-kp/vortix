@@ -995,7 +995,7 @@ pub mod help {
     //!   the actual renderers also use. Drift between what users see
     //!   on-screen and what the help shows is structurally impossible.
     //! - **Guard** — card-style explainer for the Security Guard panel:
-    //!   the headline states (EXPOSED / BLOCKED / PARTIAL / PROTECTED) and
+    //!   the headline states (EXPOSED / BLOCKED / OTHER VPN / PARTIAL / PROTECTED) and
     //!   what each row (IP, DNS, Encryption) actually
     //!   checks. Complements the Sigils tab — sigils explain the glyphs,
     //!   Guard explains the semantics.
@@ -1142,7 +1142,7 @@ pub mod help {
     /// Plain-English explainer for the Security Guard panel. Each entry is
     /// `(label, description_paragraph)` matching the same card-style
     /// layout as the Roles tab. Two clusters:
-    ///   1. The headline states (EXPOSED / BLOCKED / PARTIAL / PROTECTED).
+    ///   1. The headline states (EXPOSED / BLOCKED / OTHER VPN / PARTIAL / PROTECTED).
     ///   2. Each row the panel renders (IP, DNS, etc.) and
     ///      what makes that row light up vs stay quiet.
     const GUARD_GLOSSARY: &[(&str, &str)] = &[
@@ -1153,6 +1153,10 @@ pub mod help {
     (
         "BLOCKED",
         "No tunnel is up and the kill switch blocks internet traffic, so your real address reaches no website. Connect a profile to get back online.",
+    ),
+    (
+        "OTHER VPN",
+        "No Vortix tunnel is up, but a VPN started outside Vortix owns the default route and carries your traffic. The Exit rows show that VPN's exit address. Vortix does not run it, so it cannot check its DNS or kill switch: import its profile to let Vortix run it.",
     ),
     (
         "PARTIAL",
@@ -1693,6 +1697,7 @@ pub mod help {
                 // Headline states (Verdict enum in security.rs).
                 "EXPOSED",
                 "BLOCKED",
+                "OTHER VPN",
                 "PARTIAL",
                 "PROTECTED",
                 // Identity rows.
