@@ -76,8 +76,8 @@ line is the verdict:
 | `PARTIAL` | A tunnel is up but one of those checks fails, or only split tunnels are up |
 | `⚠ EXPOSED` | No tunnel is up: sites see your real address |
 
-Each row ends in a mark: `✓` fine, `⚠` needs attention, `✗` a problem, `─` not applicable or
-not measured yet.
+Each row ends in a mark: `✓` fine, `⚠` needs attention, `✗` a problem, `─` not applicable, not
+measured yet, or not found (`unavailable`, `Unknown`).
 
 | Row | Shows |
 |---|---|
