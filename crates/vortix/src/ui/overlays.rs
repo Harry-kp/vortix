@@ -995,7 +995,7 @@ pub mod help {
     //!   the actual renderers also use. Drift between what users see
     //!   on-screen and what the help shows is structurally impossible.
     //! - **Guard** — card-style explainer for the Security Guard panel:
-    //!   the three headline states (EXPOSED / PARTIAL / PROTECTED) and
+    //!   the headline states (EXPOSED / BLOCKED / PARTIAL / PROTECTED) and
     //!   what each row (IP, DNS, Encryption) actually
     //!   checks. Complements the Sigils tab — sigils explain the glyphs,
     //!   Guard explains the semantics.
@@ -1142,13 +1142,17 @@ pub mod help {
     /// Plain-English explainer for the Security Guard panel. Each entry is
     /// `(label, description_paragraph)` matching the same card-style
     /// layout as the Roles tab. Two clusters:
-    ///   1. The three headline states (EXPOSED / PARTIAL / PROTECTED).
+    ///   1. The headline states (EXPOSED / BLOCKED / PARTIAL / PROTECTED).
     ///   2. Each row the panel renders (IP, DNS, etc.) and
     ///      what makes that row light up vs stay quiet.
     const GUARD_GLOSSARY: &[(&str, &str)] = &[
     (
         "EXPOSED",
         "No tunnel is up. All internet traffic flows via your normal ISP — websites see your real IPv4 (and IPv6 if you have it). If you intended a VPN, this is the alarm state: connect a profile or check why your tunnel dropped.",
+    ),
+    (
+        "BLOCKED",
+        "No tunnel is up and the kill switch blocks internet traffic, so your real address reaches no website. Connect a profile to get back online.",
     ),
     (
         "PARTIAL",
@@ -1688,6 +1692,7 @@ pub mod help {
             for expected in [
                 // Headline states (Verdict enum in security.rs).
                 "EXPOSED",
+                "BLOCKED",
                 "PARTIAL",
                 "PROTECTED",
                 // Identity rows.
