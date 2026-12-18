@@ -4,6 +4,38 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-18
+
+### Bug Fixes
+
+- Saving the theme works with a group-writable config.toml ([#469](https://github.com/Harry-kp/vortix/pull/469))
+- Block-on-drop keeps blocking while a tunnel reconnects
+- Refuse OpenVPN route lines Vortix cannot apply at import
+- Connect WireGuard peers that have no PersistentKeepalive ([#478](https://github.com/Harry-kp/vortix/pull/478))
+- **deps:** Revert aya to 0.13.1, which builds on the pinned Rust 1.91 ([#482](https://github.com/Harry-kp/vortix/pull/482))
+- Use systemd-resolved when resolv.conf is a plain file naming its stub
+- Stop saving a VPN's IPv6 exit as the real IPv6, and drop a wrong one
+- Refuse systemd's resolvconf shim instead of failing mid-connect
+- No tick on a Security Guard value the lookup could not find
+- Security Guard reads BLOCKED while the kill switch blocks
+- Security Guard reads OTHER VPN for a VPN started outside Vortix
+
+### Documentation
+
+- README shows downloads, stars, latest release, platforms and npm ([#466](https://github.com/Harry-kp/vortix/pull/466))
+- Ko-fi Sponsor button and a short Sponsor section ([#348](https://github.com/Harry-kp/vortix/pull/348))
+
+### Miscellaneous
+
+- **deps:** Bump aya from 0.13.1 to 0.16.0 ([#475](https://github.com/Harry-kp/vortix/pull/475))
+
+### Testing
+
+- Tests pass under umask 0002 (Ubuntu default) ([#468](https://github.com/Harry-kp/vortix/pull/468))
+- Release the config-dir lock only after its temp folder is deleted ([#470](https://github.com/Harry-kp/vortix/pull/470))
+
+
+
 ## [0.7.0] - 2026-12-04
 
 ### Upgrading from 0.6.0
