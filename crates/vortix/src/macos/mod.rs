@@ -14,6 +14,7 @@ pub mod firewall;
 pub mod interface;
 mod libproc;
 pub mod route_table;
+pub mod split_tunnel;
 
 pub use dns::MacDns;
 pub use firewall::PfFirewall;
@@ -21,6 +22,7 @@ pub use interface::MacInterface;
 pub use interface::MacNetworkStats;
 pub use libproc::LsofSocketAudit;
 pub use route_table::MacRouteTable;
+pub use split_tunnel::NoSplitTunnel;
 
 /// Report line for this OS, e.g. `macOS 14.5 (Darwin 23.5.0)`.
 #[must_use]

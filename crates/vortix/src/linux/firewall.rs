@@ -5,7 +5,8 @@
 //! The output and forward chains (containers and VMs use forward) drop by
 //! default and accept: loopback; the RFC1918 ranges minus every secondary
 //! tunnel's routes (a primary's `0.0.0.0/0` is never subtracted, its
-//! interface rule covers it); DHCP for IPv4 and IPv6; IPv6 neighbour discovery; and per tunnel
+//! interface rule covers it); DHCP for IPv4 and IPv6; IPv6 neighbour discovery; programs the
+//! user put outside the VPN (`split_tunnel.rs`), by their packet mark; and per tunnel
 //! its interface plus each server address, so it can reconnect after a drop.
 
 use crate::control::killswitch::{
@@ -511,6 +512,7 @@ mod nft_policy {
     use super::{NFT_TABLE_NAME, POLICY_COMMENT_PREFIX};
     use crate::cidr::Cidr;
     use crate::control::killswitch::{lan_allowance, ActiveTunnelInfo};
+    use crate::linux::split_tunnel::MARK as SPLIT_TUNNEL_MARK;
 
     pub(super) const MISSING_ERROR: &str = "No such file or directory";
 
@@ -666,6 +668,7 @@ mod nft_policy {
         writeln!(ruleset, "    {DHCP}").unwrap();
         writeln!(ruleset, "    {DHCPV6}").unwrap();
         writeln!(ruleset, "    {NEIGHBOUR_DISCOVERY}").unwrap();
+        writeln!(ruleset, "    meta mark {SPLIT_TUNNEL_MARK:#010x} accept").unwrap();
         for tunnel in active {
             if !tunnel.is_endpoint_allowlist() {
                 writeln!(ruleset, "    oifname \"{}\" accept", tunnel.interface).unwrap();
@@ -964,6 +967,19 @@ mod tests {
         assert!(!rules.contains("oifname \"\" accept"));
     }
 
+    /// Programs the user put outside the VPN stay online while it blocks.
+    #[test]
+    fn split_programs_are_let_out_and_read_back() {
+        let rules = nft(&[]);
+        let split = "    meta mark 0x56580001 accept\n";
+        assert_eq!(rules.matches(split).count(), 2, "{rules}");
+        assert!(nft_policy::snapshot_matches(&[], &rules));
+        assert!(!nft_policy::snapshot_matches(
+            &[],
+            &rules.replace(split, "")
+        ));
+    }
+
     /// A mesh daemon reaches peers anywhere: only its group is let out, before
     /// its interface exists too, and the read-back verifies.
     #[test]
@@ -1116,6 +1132,7 @@ mod tests {
     ip daddr 255.255.255.255 udp sport 68 udp dport 67 accept
     ip6 daddr ff02::1:2 udp sport 546 udp dport 547 accept
     ip6 daddr {{ fe80::/10, ff02::/16 }} ip6 hoplimit 255 icmpv6 type {{ nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert }} accept
+    meta mark 0x56580001 accept
     oifname \"wg0\" accept
     ip daddr 1.2.3.4 accept
     oifname \"wg1\" accept

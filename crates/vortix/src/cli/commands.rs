@@ -80,6 +80,7 @@ pub fn handle_command(
             handle_killswitch(ks_mode.as_deref(), config, config_dir, mode)
         }
         Commands::ReleaseKillSwitch => handle_release_killswitch(config_dir, mode),
+        Commands::SplitTunnel(args) => super::split_tunnel::handle_split_tunnel(args, mode),
         Commands::Autoconnect { profile } => {
             handle_autoconnect(profile.as_deref(), config_dir, mode)
         }

@@ -91,6 +91,7 @@ release itself.
 | Kill switch modes and persisted state | `control/killswitch.rs`; firewalls in `macos/firewall.rs` (pf), `linux/firewall.rs` (nftables) |
 | DNS | `control/dns.rs` (policy and its persisted receipt), `macos/dns.rs`, `linux/dns.rs` |
 | Reading and writing kernel routes | `macos/route_table.rs`, `linux/route_table.rs` (`route_interfaces_for` answers many checks from one read) |
+| Programs outside the VPN (`vortix split-tunnel`) | `linux/split_tunnel.rs` (cgroup, nftables mark, `ip rule`, own `resolv.conf` in a mount namespace), refreshed by `control/net.rs` after every change because `wg-quick` puts its rules first; `cli/split_tunnel.rs`, `process/launch.rs` |
 | Detecting running tunnels | `control/scanner.rs` |
 | Which tunnel each app's connections use, leaks (`vortix audit`, TUI Apps) | `control/apps.rs`; sockets from `linux/socket_audit.rs`, `macos/libproc.rs`; on Linux also connects as they start, and packets the kill switch stopped, from the eBPF probe (`linux/connects.rs`, source `crates/vortix-probe`, rebuilt with `scripts/build-probe.sh`) |
 | Starting protocol processes | `control/tunnels.rs` → `wireguard/tunnel.rs`, `openvpn/tunnel.rs`, `mesh/mod.rs` (mesh networks: daemon, login, peers; one driver file per vendor, `mesh/netbird.rs`); supervision in `process/custodian.rs` |

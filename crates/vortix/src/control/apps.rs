@@ -6,7 +6,8 @@
 //! the route sends it. The route to the remote says where the traffic is meant
 //! to go; the two disagreeing is a leak, unless the kill switch drops it. On
 //! Linux the route is looked up by destination alone: source-based `ip rule`s
-//! and per-app (fwmark, cgroup) routing are not seen.
+//! and other tools' per-app (fwmark, cgroup) routing are not seen. Programs in
+//! Vortix's own split tunnel are known by their process.
 
 use std::net::{IpAddr, SocketAddr};
 
@@ -31,6 +32,8 @@ pub struct Host {
     pub full_tunnel: bool,
     /// The kill switch drops traffic outside the tunnels.
     pub blocking: bool,
+    /// Processes `vortix split-tunnel` keeps outside the tunnels.
+    pub split: Vec<u32>,
 }
 
 impl Host {
@@ -54,6 +57,7 @@ impl Host {
             tunnels_visible,
             full_tunnel,
             blocking: blocking(mode, state),
+            split: crate::platform::SplitTunnel::pids(),
         }
     }
 
@@ -75,6 +79,7 @@ impl Host {
             tunnels_visible: true,
             full_tunnel: snapshot.primary.is_some(),
             blocking: blocks(snapshot),
+            split: crate::platform::SplitTunnel::pids(),
         }
     }
 
@@ -123,6 +128,11 @@ pub fn classify(sockets: &mut [SocketSnapshot], host: &Host) {
         .filter(|s| s.remote.is_none() && is_tcp(s.protocol))
         .map(|s| (s.protocol, s.local))
         .collect();
+    let outside = sockets
+        .iter()
+        .any(|s| host.split.contains(&s.pid))
+        .then(crate::platform::SplitTunnel::interface)
+        .flatten();
     for s in sockets {
         let Some(remote) = remote_ip(s) else {
             continue;
@@ -135,6 +145,9 @@ pub fn classify(sockets: &mut [SocketSnapshot], host: &Host) {
                     && (listener.ip().is_unspecified() || listener.ip() == s.local.ip())
             });
         classify_one(s, remote, route.as_deref(), incoming, host, &addresses);
+        if s.status == Some(SocketStatus::SplitTunnel) {
+            s.interface.clone_from(&outside);
+        }
     }
 }
 
@@ -192,6 +205,10 @@ fn classify_one(
         route.is_some_and(|r| host.is_tunnel(r)) || (host.full_tunnel && !is_local(remote));
     socket.status = Some(if vpn_process {
         SocketStatus::VpnProcess
+    } else if (meant_for_tunnel || (host.blocking && !is_local(remote)))
+        && host.split.contains(&socket.pid)
+    {
+        SocketStatus::SplitTunnel
     } else if socket
         .interface
         .as_deref()
@@ -246,6 +263,7 @@ mod tests {
             tunnels_visible: true,
             full_tunnel,
             blocking,
+            split: vec![88],
         }
     }
 
@@ -325,6 +343,24 @@ mod tests {
             judged(&vpn_only, 1, WIFI, "192.168.1.20", "en0", false).1,
             Some(Direct)
         );
+    }
+
+    /// Its route says tunnel, but its packets take the physical network, also
+    /// past the kill switch; the local network is the same either way.
+    #[test]
+    fn a_split_program_is_neither_in_the_vpn_nor_a_leak() {
+        for blocking in [false, true] {
+            let full = host(true, blocking);
+            let status = |local, remote, route| judged(&full, 88, local, remote, route, false).1;
+            assert_eq!(
+                status(TUNNEL, "1.1.1.1", "utun4"),
+                Some(SocketStatus::SplitTunnel)
+            );
+            assert_eq!(
+                status(WIFI, "192.168.1.20", "en0"),
+                Some(SocketStatus::Direct)
+            );
+        }
     }
 
     /// The Linux rule (`classify` gives Linux no addresses): a connection from the

@@ -128,6 +128,15 @@ impl Net {
     /// retries whatever is still missing.
     pub fn apply(&mut self, target: &NetworkPlan, mode: KillSwitchMode) -> Result<(), String> {
         let result = self.apply_all(target, mode);
+        // A split program that falls back into the tunnel is no reason to
+        // fail the connect.
+        if let Err(error) = crate::platform::SplitTunnel::refresh() {
+            crate::logger::log(
+                crate::logger::LogLevel::Warning,
+                "NET",
+                format!("Split tunnel not updated: {error}"),
+            );
+        }
         self.record_host_state();
         result
     }

@@ -4,6 +4,7 @@
 //! - interfaces via direct kernel/sysfs observation.
 //! - byte counters via /proc/net/dev.
 //! - routes via `ip route show default`.
+//! - split tunneling by program via a cgroup, nftables marks and `ip rule`.
 //! - TCP connects, UDP sends and firewall drops via an eBPF probe.
 
 #![allow(clippy::missing_errors_doc)]
@@ -16,6 +17,7 @@ pub mod interface;
 pub mod process_identity;
 pub mod route_table;
 pub mod socket_audit;
+pub mod split_tunnel;
 
 pub use dns::LinuxDns;
 pub use firewall::NftFirewall;
@@ -23,6 +25,7 @@ pub use interface::LinuxInterface;
 pub use interface::LinuxNetworkStats;
 pub use route_table::LinuxRouteTable;
 pub use socket_audit::ProcSocketAudit;
+pub use split_tunnel::CgroupSplitTunnel;
 
 const POLICY_COMMENT_PREFIX: &str = "vortix-policy:";
 

@@ -125,7 +125,7 @@ while a tunnel is up.
   up, the first seconds of a block (until the next app check), and a program's second and later
   new UDP sockets within one second do not.
 - **Apps** (Throughput): one line per app and interface with its status (the same as
-  [`vortix audit`](#diagnostics): `LEAK`, `blocked`, `vpn`, `vpn itself`, `incoming`, `direct`)
+  [`vortix audit`](#diagnostics): `LEAK`, `blocked`, `vpn`, `vpn itself`, `incoming`, `split`, `direct`)
   and how many connections it has, leaks first (on Linux a `blocked` line also says how many packets
   the kill switch stopped: `blocked  37 stopped`); connections within this machine, and closed ones
   no app owns any more, are left out; a connection too short for a check stays listed for a minute. Each app that starts leaking is logged once in the Event Log. Checked every 3 seconds while a tunnel is
@@ -259,6 +259,55 @@ asked for on the terminal.
   share split routes stop the old one first.
 - Disconnecting one tunnel leaves the others alone.
 
+### Programs outside the VPN
+
+On Linux, `vortix split-tunnel` keeps single programs out of every tunnel while everything else
+stays in:
+
+```bash
+vortix split-tunnel firefox              # run it outside the VPN
+vortix split-tunnel -d steam             # --detach: start it and return to the shell
+vortix split-tunnel curl -4 ifconfig.me  # everything after the program goes to the program
+vortix split-tunnel --dns cloudflare firefox   # pick the DNS server (default: your network's)
+sudo vortix split-tunnel --pid 1234      # move a running program out
+vortix split-tunnel                      # list what runs outside
+sudo vortix split-tunnel --off           # return them all and remove the rules
+```
+
+Run it without `sudo`: Vortix asks for your password, sets things up as root and then starts the
+program as you, with your environment, folder, terminal and exit code. If the setup fails, the
+program does not start. With `sudo`, the program still runs as you, but without the
+environment `sudo` drops.
+
+- It covers the program and everything it starts, over IPv4 and IPv6, before and after a tunnel
+  connects, switches or reconnects, until it exits. It also accepts connections from outside.
+- The kill switch lets it out in every mode, with or without a tunnel.
+- With no physical network, or no IPv6 outside the VPN, its traffic is refused, never sent
+  through the VPN.
+- **A program that is already open** often hands a second launch to its running copy, as browsers
+  do, and that copy stays in the VPN. Close it first, or use `--pid`, which moves only
+  connections opened from then on. The same goes for programs a system service starts for it.
+- **DNS lookups go outside too**, also while the kill switch blocks, to the servers your router or
+  provider gave this computer. `--dns` picks others: `cloudflare`, IP addresses separated by
+  commas, or `network` for the default. The choice covers every program outside the VPN, running
+  ones too, until you change it or use `--off`. Vortix does this by giving the program its own
+  `/etc/resolv.conf` and hiding `systemd-resolved` from it. These lookups are not encrypted, and
+  whoever runs the network and the DNS server sees them. If Vortix finds no server for your
+  network, it uses Cloudflare.
+- **Lookups that still go through the VPN:** those of a program moved with `--pid`, and of one that
+  asks `systemd-resolved` over D-Bus. Where `/etc/resolv.conf` is a plain file (no
+  `systemd-resolved`), a running program also returns to the VPN's DNS when the system replaces
+  that file, for example on a network change; restart the program.
+- After another network gives this computer new DNS servers, Vortix picks them up the next time it
+  starts a split program or changes a tunnel.
+- After `--off`, connections the programs had open stop working; they reconnect through the VPN.
+- With an OpenVPN tunnel, or a WireGuard tunnel that routes only some networks, changing networks
+  can leave split programs offline until Vortix next runs: start any program with
+  `vortix split-tunnel`, or reconnect. An open dashboard repairs it for a full tunnel.
+
+It needs cgroup v2 and `nft`. `vortix audit` and the dashboard's app list show these programs as
+`split`.
+
 ### Connecting at boot
 
 ```bash
@@ -324,7 +373,8 @@ in the lease instead.
 A NetBird network reaches its peers and relays at addresses nobody knows in advance, so the
 blocking modes let NetBird's own daemon out to any address, while it connects and while it is
 up: Vortix runs it under group 51820, and on Linux NetBird also marks its traffic (`0x1BD00`),
-which covers its kernel WireGuard. Every other process stays blocked.
+which covers its kernel WireGuard. [Programs you put outside the VPN](#programs-outside-the-vpn)
+are let out too. Every other process stays blocked.
 
 ## Diagnostics
 
@@ -347,6 +397,7 @@ up stays on Wi-Fi; otherwise where its route goes) and a STATUS (JSON `status`):
 | `blocked` | `blocked` | Would leak, and the kill switch drops it. |
 | `incoming` | `incoming` | Accepted from outside, such as an SSH session into this machine. |
 | `vpn itself` | `vpn_process` | A tunnel's own process reaching its server. |
+| `split` | `split_tunnel` | Kept [outside the VPN](#programs-outside-the-vpn) on purpose with `vortix split-tunnel`. |
 | `direct` | `direct` | Not meant for a tunnel: this machine, the local network, or outside a split tunnel. |
 
 Without root the tunnels cannot be seen, so STATUS is empty and JSON `tunnels_visible` is

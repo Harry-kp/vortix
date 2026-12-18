@@ -109,6 +109,13 @@ fn main() -> Result<()> {
         ));
     }
 
+    // Starting a program needs no profiles, settings or journal, and must not
+    // stop to ask about a migration.
+    if let Some(cli::args::Commands::SplitTunnel(split)) = &args.command {
+        config::set_config_dir(config_dir);
+        std::process::exit(cli::split_tunnel::handle_split_tunnel(split, output_mode));
+    }
+
     // Migration check -- only when using default resolution (not explicit --config-dir)
     if !explicit_override {
         if let Some(old_dir) = config::check_migration(&config_dir) {

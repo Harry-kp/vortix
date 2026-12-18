@@ -5,6 +5,7 @@
 #![allow(clippy::missing_errors_doc)]
 
 pub mod custodian;
+pub mod launch;
 #[cfg(test)]
 pub mod mock;
 pub mod orphan_scan;
