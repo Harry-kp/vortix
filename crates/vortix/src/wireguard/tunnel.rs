@@ -723,14 +723,25 @@ impl WgTunnel {
         })
     }
 
-    /// Protocol-owned read-only observation used by the scanner.
-    pub fn observe_interface(interface_name: &str) -> Result<WgStatus, TunnelError> {
-        observe_interface_with_generation(interface_name, 0, Duration::from_secs(2))
+    /// Whether `wg` knows the interface; `None` when `wg` could not answer.
+    #[must_use]
+    pub fn is_wireguard(interface_name: &str) -> Option<bool> {
+        crate::process::run(
+            CommandSpec::oneshot(
+                "wg",
+                vec!["show".into(), interface_name.into(), "listen-port".into()],
+            )
+            .timeout(Duration::from_secs(2)),
+        )
+        .ok()
+        .map(|output| output.success())
     }
 
+    /// No answer from `wg` is not absence, so the kernel decides then.
     #[must_use]
     pub fn interface_exists(interface_name: &str) -> bool {
-        Self::observe_interface(interface_name).is_ok()
+        Self::is_wireguard(interface_name)
+            .unwrap_or_else(|| crate::platform::interface_exists(interface_name))
     }
 
     /// Compensate an attempt interrupted by unwinding before a receipt was
@@ -1747,6 +1758,7 @@ fn remove_swept_session(path: &std::path::Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::process::mock::{ArgMatcher, MockRunner, ScriptedOutcome, SpecMatcher};
 
     fn managed_profile(
         resolutions: impl IntoIterator<Item = crate::profile::ResolvedEndpoint>,
@@ -1912,6 +1924,75 @@ mod tests {
             dns_request: crate::control::dns::DnsRequest::default(),
             openvpn_routes: None,
         }
+    }
+
+    fn unreadable_status() -> ScriptedOutcome {
+        ScriptedOutcome::Success {
+            stdout: b"not a status".to_vec(),
+            stderr: Vec::new(),
+            exit_code: 0,
+        }
+    }
+
+    #[test]
+    fn presence_comes_from_wg_exit_or_the_kernel_never_from_a_readable_status() {
+        let live = crate::platform::available_network_interfaces().remove(0);
+        let exists = |answers, interface: &str| {
+            let runner = MockRunner::new();
+            runner.expect(SpecMatcher::ExactProgram("wg".into()), answers);
+            crate::process::with_runner(&runner, || WgTunnel::interface_exists(interface))
+        };
+
+        assert!(exists(unreadable_status(), "wg-none"));
+        assert!(!exists(
+            ScriptedOutcome::Failure("No such device".into()),
+            &live
+        ));
+        assert!(exists(ScriptedOutcome::Timeout, &live));
+        assert!(!exists(ScriptedOutcome::Timeout, "wg-none"));
+    }
+
+    #[test]
+    fn an_interface_with_an_unreadable_status_is_still_torn_down() {
+        let scratch = tempfile::tempdir().unwrap();
+        let managed = scratch.path().join("corp.conf");
+        let handle = wg_handle(
+            "corp",
+            Some(TunnelTeardownConfig {
+                path: managed.clone(),
+                managed: true,
+                wg_quick_interface: Some("corp".into()),
+            }),
+        );
+        let down = |wg_quick, wg_after: Option<ScriptedOutcome>| {
+            std::fs::write(&managed, "managed-attempt").unwrap();
+            let runner = MockRunner::new();
+            let wg = SpecMatcher::ExactProgram("wg".into());
+            runner.expect(wg.clone(), unreadable_status());
+            runner.expect(
+                SpecMatcher::ProgramWithArgs(
+                    "wg-quick".into(),
+                    vec![
+                        ArgMatcher::Exact("down".into()),
+                        ArgMatcher::Exact(managed.to_string_lossy().into()),
+                    ],
+                ),
+                wg_quick,
+            );
+            if let Some(answers) = wg_after {
+                runner.expect(wg, answers);
+            }
+            let result = crate::process::with_runner(&runner, || WgTunnel::new().down(&handle));
+            runner.assert_no_remaining_expectations();
+            result
+        };
+
+        assert!(down(ScriptedOutcome::Failure("busy".into()), None).is_err());
+        assert!(managed.exists(), "a failed teardown keeps its config");
+
+        let gone = ScriptedOutcome::Failure("No such device".into());
+        down(unreadable_status(), Some(gone)).unwrap();
+        assert!(!managed.exists());
     }
 
     #[test]

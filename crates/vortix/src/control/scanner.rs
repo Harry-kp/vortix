@@ -549,7 +549,7 @@ fn tun_device<'a>(
     if detected.is_empty() {
         devices
             .iter()
-            .find(|(iface, _, _)| !crate::wireguard::WgTunnel::interface_exists(iface))
+            .find(|(iface, _, _)| crate::wireguard::WgTunnel::is_wireguard(iface) != Some(true))
     } else {
         devices.iter().find(|(iface, _, _)| iface == detected)
     }
@@ -667,6 +667,21 @@ mod tests {
             assert_eq!(guessed.map(|found| found.0.as_str()), Some("utun4"));
         });
         assert_eq!(runner.invocations().len(), 1);
+    }
+
+    /// An OpenVPN-only host has no `wg`; its live tun is not `WireGuard`.
+    #[test]
+    fn a_tun_device_is_still_guessed_without_wg_installed() {
+        let live = crate::platform::available_network_interfaces().remove(0);
+        let devices = [(live, "1500".to_string(), "10.8.0.2".to_string())];
+        let runner = crate::process::MockRunner::new();
+        runner.expect(
+            crate::process::mock::SpecMatcher::ExactProgram("wg".into()),
+            crate::process::mock::ScriptedOutcome::ProgramNotFound,
+        );
+
+        let guessed = crate::process::with_runner(&runner, || tun_device(&devices, ""));
+        assert_eq!(guessed, devices.first());
     }
 
     /// Without root a running mesh network cannot be seen, so a scan that
