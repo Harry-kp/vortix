@@ -40,6 +40,8 @@ pub struct TelemetryConfig {
     pub ip_api_fallbacks: Vec<String>,
     /// Fallback API endpoint for metadata about an exact public IP.
     pub geolocation_api_fallback: String,
+    /// Second fallback API endpoint, asked when the first fallback gives no answer.
+    pub geolocation_api_fallback_2: String,
 }
 
 impl From<&crate::config::AppConfig> for TelemetryConfig {
@@ -53,6 +55,7 @@ impl From<&crate::config::AppConfig> for TelemetryConfig {
             ip_api_primary: config.ip_api_primary.clone(),
             ip_api_fallbacks: config.ip_api_fallbacks.clone(),
             geolocation_api_fallback: config.geolocation_api_fallback.clone(),
+            geolocation_api_fallback_2: config.geolocation_api_fallback_2.clone(),
         }
     }
 }
@@ -493,13 +496,40 @@ fn try_geolocation_fallback(
     cfg: &TelemetryConfig,
     public_ip: Option<&str>,
 ) -> Option<EgressIdentity> {
-    let base = cfg.geolocation_api_fallback.trim_end_matches('/');
-    if base.is_empty() {
+    let first = cfg.geolocation_api_fallback.trim_end_matches('/');
+    if !first.is_empty() {
+        // ipwho.is takes the address in the path.
+        let url = public_ip.map_or_else(|| first.to_string(), |ip| format!("{first}/{ip}"));
+        if let Some(identity) =
+            fetch_fallback_identity(tx, &url, public_ip, cfg.api_timeout, parse_ipwho_response)
+        {
+            return Some(identity);
+        }
+    }
+    let second = cfg.geolocation_api_fallback_2.trim_end_matches('/');
+    if second.is_empty() {
         return None;
     }
-    let url = public_ip.map_or_else(|| base.to_string(), |ip| format!("{base}/{ip}"));
-    let timeout = Duration::from_secs(cfg.api_timeout);
-    let text = match crate::telemetry::get_text_v4_result(&url, timeout) {
+    // IP2Location.io takes the address as `?ip=`.
+    let url = public_ip.map_or_else(|| second.to_string(), |ip| format!("{second}?ip={ip}"));
+    fetch_fallback_identity(
+        tx,
+        &url,
+        public_ip,
+        cfg.api_timeout,
+        parse_ip2location_response,
+    )
+}
+
+fn fetch_fallback_identity(
+    tx: &Tx,
+    url: &str,
+    public_ip: Option<&str>,
+    api_timeout: u64,
+    parse: FallbackParser,
+) -> Option<EgressIdentity> {
+    let timeout = Duration::from_secs(api_timeout);
+    let text = match crate::telemetry::get_text_v4_result(url, timeout) {
         Ok(text) => text,
         Err(crate::telemetry::GetTextError::HttpStatus(status)) => {
             let _ = tx.send(TelemetryUpdate::Log(
@@ -510,7 +540,7 @@ fn try_geolocation_fallback(
         }
         Err(crate::telemetry::GetTextError::Transport) => return None,
     };
-    let (returned_ip, isp, location) = parse_ipwho_response(&text)?;
+    let (returned_ip, isp, location) = parse(&text)?;
     if public_ip.is_some_and(|expected| returned_ip != expected) {
         return None;
     }
@@ -646,6 +676,46 @@ fn parse_ipwho_response(json: &str) -> Option<(String, Option<String>, Option<St
         .connection
         .and_then(|connection| connection.isp.or(connection.org));
     let location = match (response.city, response.country_code) {
+        (Some(city), Some(country)) => Some(format!("{city}, {country}")),
+        (Some(city), None) => Some(city),
+        (None, Some(country)) => Some(country),
+        (None, None) => None,
+    };
+    Some((ip, isp, location))
+}
+
+/// Reads a fallback provider's answer into (IP, ISP, location).
+type FallbackParser = fn(&str) -> Option<(String, Option<String>, Option<String>)>;
+
+/// IP2Location.io response. Unknown values arrive as `null`, and a refusal
+/// (an invalid address or the keyless daily limit) as an `error` object,
+/// which leaves `ip` unset and so counts as no answer.
+#[derive(Debug, Deserialize)]
+struct Ip2LocationResponse {
+    ip: Option<String>,
+    city_name: Option<String>,
+    country_code: Option<String>,
+    #[serde(rename = "as")]
+    as_name: Option<String>,
+}
+
+fn parse_ip2location_response(json: &str) -> Option<(String, Option<String>, Option<String>)> {
+    let response: Ip2LocationResponse = serde_json::from_str(json).ok()?;
+    let ip = response.ip?;
+    if !is_valid_ipv4(&ip) {
+        return None;
+    }
+    // The free tier has no `isp`; the AS name is the closest it gives.
+    let isp = response
+        .as_name
+        .filter(|name| !name.is_empty() && name != "-");
+    let city = response
+        .city_name
+        .filter(|city| !city.is_empty() && city != "-");
+    let country = response
+        .country_code
+        .filter(|country| !country.is_empty() && country != "-");
+    let location = match (city, country) {
         (Some(city), Some(country)) => Some(format!("{city}, {country}")),
         (Some(city), None) => Some(city),
         (None, Some(country)) => Some(country),
@@ -903,6 +973,110 @@ mod tests {
     }
 
     #[test]
+    fn parses_ip2location_fallback_response() {
+        // Live keyless answer for 8.8.8.8, trimmed to the fields used.
+        let json = r#"{"ip":"8.8.8.8","country_code":"US","country_name":"United States of America","region_name":"California","city_name":"Mountain View","latitude":37.38605,"longitude":-122.08385,"zip_code":"94043","time_zone":"-08:00","asn":"15169","as":"Google LLC","is_proxy":false}"#;
+
+        assert_eq!(
+            parse_ip2location_response(json),
+            Some((
+                "8.8.8.8".to_string(),
+                Some("Google LLC".to_string()),
+                Some("Mountain View, US".to_string()),
+            ))
+        );
+    }
+
+    #[test]
+    fn ip2location_refusals_and_unknowns_are_no_answer() {
+        assert!(parse_ip2location_response(
+            r#"{"error":{"error_code":10001,"error_message":"Invalid IP address."}}"#
+        )
+        .is_none());
+        assert!(parse_ip2location_response(
+            r#"{"ip":"2001:4860:4860::8888","city_name":"Mountain View","country_code":"US"}"#
+        )
+        .is_none());
+        assert!(parse_ip2location_response("not json").is_none());
+
+        // A reserved address answers with nulls: an IP, but no ISP or location.
+        assert_eq!(
+            parse_ip2location_response(
+                r#"{"ip":"192.0.2.1","country_code":null,"city_name":null,"as":null}"#
+            ),
+            Some(("192.0.2.1".to_string(), None, None))
+        );
+    }
+
+    /// Records the request line of each connection and answers by path.
+    fn spawn_recording_server(
+        ipwho_status: &'static str,
+    ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::{Arc, Mutex};
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&requests);
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut request = [0_u8; 1024];
+                let read = stream.read(&mut request).unwrap_or(0);
+                let line = String::from_utf8_lossy(&request[..read])
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .to_string();
+                let (status, body) = if line.contains("?ip=") {
+                    (
+                        "200 OK",
+                        r#"{"ip":"8.8.8.8","country_code":"US","city_name":"Mountain View","as":"Google LLC"}"#,
+                    )
+                } else {
+                    (ipwho_status, "{}")
+                };
+                recorded.lock().unwrap().push(line);
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        (format!("http://{address}"), requests)
+    }
+
+    #[test]
+    fn second_fallback_answers_when_the_first_fails() {
+        let (base, requests) = spawn_recording_server("503 Service Unavailable");
+        let cfg = TelemetryConfig {
+            geolocation_api_fallback: format!("{base}/ipwho"),
+            geolocation_api_fallback_2: format!("{base}/ip2location/"),
+            ..probe_config("")
+        };
+        let (tx, _rx) = test_channel();
+
+        let identity = try_geolocation_fallback(&tx, &cfg, Some("8.8.8.8")).unwrap();
+        assert_eq!(identity.public_ip, "8.8.8.8");
+        assert_eq!(identity.isp, Some("Google LLC".to_string()));
+        assert_eq!(identity.location, Some("Mountain View, US".to_string()));
+
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 2, "{requests:?}");
+        assert!(
+            requests[0].starts_with("GET /ipwho/8.8.8.8 "),
+            "{requests:?}"
+        );
+        assert!(
+            requests[1].starts_with("GET /ip2location?ip=8.8.8.8 "),
+            "{requests:?}"
+        );
+    }
+
+    #[test]
     fn complete_identity_cache_is_bound_to_exact_public_ip() {
         let mut state = EgressIdentityState {
             located: VecDeque::from([EgressIdentity {
@@ -972,6 +1146,7 @@ mod tests {
             ip_api_primary: String::new(),
             ip_api_fallbacks: vec![url.to_string()],
             geolocation_api_fallback: String::new(),
+            geolocation_api_fallback_2: String::new(),
         }
     }
 
@@ -1116,6 +1291,7 @@ mod tests {
             ip_api_primary: format!("http://{address}/limited"),
             ip_api_fallbacks: Vec::new(),
             geolocation_api_fallback: String::new(),
+            geolocation_api_fallback_2: String::new(),
         };
         let (tx, _rx) = test_channel();
 
@@ -1147,6 +1323,7 @@ mod tests {
                 "https://fb2.example.com".to_string(),
             ],
             geolocation_api_fallback: "https://geo.example.com".to_string(),
+            geolocation_api_fallback_2: String::new(),
             max_log_entries: 1000,
             log_level: "info".to_string(),
             log_rotation_size: 5 * 1024 * 1024,

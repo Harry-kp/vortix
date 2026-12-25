@@ -73,6 +73,7 @@ ipv6_check_apis = ["https://ipv6.icanhazip.com", "https://v6.ident.me", "https:/
 ip_api_primary = "https://ipinfo.io/json"
 ip_api_fallbacks = ["https://api.ipify.org", "https://icanhazip.com", "https://ifconfig.me/ip"]
 geolocation_api_fallback = "https://ipwho.is"
+geolocation_api_fallback_2 = "https://api.ip2location.io/"
 ```
 
 `p` in the dashboard cycles `theme` and rewrites only that key, keeping the rest of the file and

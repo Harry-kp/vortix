@@ -66,7 +66,7 @@ Reporters are credited in the release notes unless they prefer not to be.
   changes or blocks traffic, keeps nothing on disk, and is unloaded when the last tunnel goes down or Vortix exits. Its source is `crates/vortix-probe`; CI rebuilds it and checks
   that the copy Vortix embeds matches.
 - **Network calls.** Vortix has no server and sends no analytics. It looks up your public
-  address and its location with third-party services (by default ipinfo.io, ipwho.is,
+  address and its location with third-party services (by default ipinfo.io, ipwho.is, api.ip2location.io,
   api.ipify.org, icanhazip.com, ifconfig.me and ident.me; see
   [`config.toml`](docs/configuration.md#configtoml)) and pings the latency targets.
 
