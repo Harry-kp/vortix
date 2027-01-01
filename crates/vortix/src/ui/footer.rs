@@ -2,6 +2,7 @@
 
 use crate::app::{focused_tunnel_action, App, FocusedTunnelAction};
 use crate::control::Phase;
+use crate::ui::helpers::Buttons;
 use ratatui::{
     layout::Rect,
     style::{Modifier, Style},
@@ -16,8 +17,9 @@ use unicode_width::UnicodeWidthStr;
 /// Hints are split into two groups: context-specific (truncatable on narrow
 /// terminals) and critical (always visible). `render_hints` reserves space
 /// for critical hints before laying out context-specific ones, so `?` (Help)
-/// and `q` (Quit) never disappear — even on 60-column terminals.
-pub fn render_dashboard(frame: &mut Frame, app: &App, area: Rect) {
+/// and `q` (Quit) never disappear — even on 60-column terminals. Returns the
+/// hints drawn, as buttons.
+pub fn render_dashboard(frame: &mut Frame, app: &App, area: Rect) -> Buttons {
     if app.show_config {
         let hints = vec![
             ("↑↓", "Scroll"),
@@ -25,8 +27,7 @@ pub fn render_dashboard(frame: &mut Frame, app: &App, area: Rect) {
             ("G", "End"),
             ("Esc", "Close"),
         ];
-        render_hints(frame, area, &hints, &[], None);
-        return;
+        return render_hints(frame, area, &hints, &[], None);
     }
 
     let panel_name = match &app.focused_panel {
@@ -108,7 +109,7 @@ pub fn render_dashboard(frame: &mut Frame, app: &App, area: Rect) {
         &context_hints,
         &critical_hints,
         Some(panel_name),
-    );
+    )
 }
 
 /// Label the focused row's primary action without falling back to another
@@ -151,10 +152,13 @@ fn hint_display_width(key: &str, action: &str, needs_sep: bool) -> usize {
     key.width() + 1 + action.width() + sep
 }
 
-/// Render hint spans for one group, appending to `spans`.
+/// Render hint spans for one group, appending to `spans`, and the place of
+/// each one-key hint on `row` to `buttons`.
 /// Returns the number of **display columns** consumed.
 fn push_hint_spans<'a>(
     spans: &mut Vec<Span<'a>>,
+    buttons: &mut Buttons,
+    row: Rect,
     hints: &[(&'a str, &'a str)],
     budget: usize,
     current_width: usize,
@@ -174,6 +178,16 @@ fn push_hint_spans<'a>(
                 " │ ",
                 Style::default().fg(crate::ui::theme::current().separator),
             ));
+        }
+        if let Some(pressed) = crate::ui::helpers::key_event(key) {
+            let width = hint_display_width(key, action, false);
+            let x = current_width + used + item_width - width;
+            let place = Rect {
+                x: row.x + u16::try_from(x).unwrap_or(row.width),
+                width: u16::try_from(width).unwrap_or(0),
+                ..row
+            };
+            buttons.push((place.intersection(row), pressed));
         }
         spans.push(Span::styled(
             *key,
@@ -201,7 +215,7 @@ fn render_hints(
     context_hints: &[(&str, &str)],
     critical_hints: &[(&str, &str)],
     panel_name: Option<&str>,
-) {
+) -> Buttons {
     use ratatui::layout::{Constraint, Layout};
 
     // The version gives way to the hints on narrow terminals.
@@ -213,6 +227,7 @@ fn render_hints(
 
     let max_width = chunks[0].width as usize;
     let mut hint_spans: Vec<Span<'_>> = Vec::new();
+    let mut buttons = Vec::new();
     let mut current_width: usize = 0;
 
     // Panel indicator (allocated once — only string that needs formatting)
@@ -248,6 +263,8 @@ fn render_hints(
     let context_budget = max_width.saturating_sub(reserved);
     let context_used = push_hint_spans(
         &mut hint_spans,
+        &mut buttons,
+        chunks[0],
         context_hints,
         context_budget,
         current_width,
@@ -259,6 +276,8 @@ fn render_hints(
     let has_context = context_used > 0;
     push_hint_spans(
         &mut hint_spans,
+        &mut buttons,
+        chunks[0],
         critical_hints,
         max_width,
         current_width,
@@ -280,11 +299,13 @@ fn render_hints(
         Paragraph::new(branding).alignment(ratatui::layout::Alignment::Right),
         chunks[1],
     );
+    buttons
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crossterm::event::KeyCode;
 
     /// Adding a VPN outranks navigation hints, so a common terminal width shows it.
     #[test]
@@ -293,7 +314,9 @@ mod tests {
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(97, 1)).expect("terminal");
         terminal
-            .draw(|frame| render_dashboard(frame, &app, frame.area()))
+            .draw(|frame| {
+                render_dashboard(frame, &app, frame.area());
+            })
             .expect("footer");
         let text: String = terminal
             .backend()
@@ -311,7 +334,9 @@ mod tests {
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 1)).expect("terminal");
         terminal
-            .draw(|frame| render_dashboard(frame, &app, frame.area()))
+            .draw(|frame| {
+                render_dashboard(frame, &app, frame.area());
+            })
             .expect("footer");
         let text: String = terminal
             .backend()
@@ -335,7 +360,9 @@ mod tests {
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(97, 1)).expect("terminal");
         terminal
-            .draw(|frame| render_dashboard(frame, &app, frame.area()))
+            .draw(|frame| {
+                render_dashboard(frame, &app, frame.area());
+            })
             .expect("footer");
         let text: String = terminal
             .backend()
@@ -369,7 +396,15 @@ mod tests {
         let hints: &[(&str, &str)] = &[("a", "AAA"), ("b", "BBB"), ("c", "CCC")];
         let mut spans = Vec::new();
         // budget only fits first item: "a AAA" = 5 cols
-        let used = push_hint_spans(&mut spans, hints, 8, 0, false);
+        let used = push_hint_spans(
+            &mut spans,
+            &mut Vec::new(),
+            Rect::default(),
+            hints,
+            8,
+            0,
+            false,
+        );
         assert_eq!(used, 5);
         assert_eq!(spans.len(), 3); // key + space + action
     }
@@ -378,7 +413,15 @@ mod tests {
     fn push_spans_empty_on_zero_budget() {
         let hints: &[(&str, &str)] = &[("q", "Quit")];
         let mut spans = Vec::new();
-        let used = push_hint_spans(&mut spans, hints, 0, 0, false);
+        let used = push_hint_spans(
+            &mut spans,
+            &mut Vec::new(),
+            Rect::default(),
+            hints,
+            0,
+            0,
+            false,
+        );
         assert_eq!(used, 0);
         assert!(spans.is_empty());
     }
@@ -387,9 +430,18 @@ mod tests {
     fn push_spans_includes_separator() {
         let hints: &[(&str, &str)] = &[("a", "A"), ("b", "B")];
         let mut spans = Vec::new();
-        let used = push_hint_spans(&mut spans, hints, 100, 0, false);
+        let mut buttons = Vec::new();
+        let row = Rect::new(2, 5, 100, 1);
+        let used = push_hint_spans(&mut spans, &mut buttons, row, hints, 100, 0, false);
         // "a A" (3) + " │ " (3) + "b B" (3) = 9
         assert_eq!(used, 9);
+        assert_eq!(
+            buttons,
+            [
+                (Rect::new(2, 5, 3, 1), KeyCode::Char('a').into()),
+                (Rect::new(8, 5, 3, 1), KeyCode::Char('b').into()),
+            ]
+        );
         // first: key+space+action (3), sep (1), second: key+space+action (3) = 7
         assert_eq!(spans.len(), 7);
     }

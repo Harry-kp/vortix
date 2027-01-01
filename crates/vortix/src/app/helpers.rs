@@ -269,6 +269,26 @@ impl App {
         };
     }
 
+    /// Whether keys reach the dashboard: no popup, menu or config viewer is open.
+    pub(crate) fn no_popup_open(&self) -> bool {
+        self.input_mode == InputMode::Normal
+            && !self.show_config
+            && !self.show_action_menu
+            && !self.show_bulk_menu
+    }
+
+    /// The button drawn at `at`; the last drawn is on top.
+    pub(crate) fn button_at(
+        &self,
+        at: ratatui::layout::Position,
+    ) -> Option<(ratatui::layout::Rect, crossterm::event::KeyEvent)> {
+        self.buttons
+            .iter()
+            .rev()
+            .find(|(area, _)| area.contains(at))
+            .copied()
+    }
+
     /// Return the panel whose rendered area contains the given screen coordinate.
     pub(crate) fn panel_at(&self, col: u16, row: u16) -> Option<FocusedPanel> {
         for (panel, area) in &self.panel_areas {

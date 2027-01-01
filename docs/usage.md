@@ -33,6 +33,8 @@ with code 4 and "Another Vortix process is managing VPN state". Quit the dashboa
 | `y` | Copy your current public IPv4 (the VPN's exit address while one is up) through the terminal (works over SSH) |
 | Mouse drag | Select any text on screen; releasing the button copies it through the terminal (works over SSH; needs a terminal with OSC 52 clipboard support, such as Ghostty, iTerm2, kitty or WezTerm) |
 | Click a link | Links are underlined; a click opens one in your browser (as you, never as root), or copies it where no browser opens, such as over SSH |
+| Click | On a key shown in the bottom bar, a panel's or popup's border, an empty panel, a dialog choice or a menu row: presses that key. On a panel: focuses it; on a profile: selects it. While a popup is open, only its own keys respond |
+| Mouse wheel | Scroll the panel under the pointer |
 | `i` | Add a VPN: a file, folder, link, or `netbird` ([NetBird networks](#netbird-networks)) |
 | `K` | Cycle the kill-switch mode |
 | `j` `k` / `↓` `↑`, `g` `G`, `PgUp` `PgDn` | Move through the list |

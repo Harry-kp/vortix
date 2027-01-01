@@ -10,6 +10,7 @@ use ratatui::{
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::ui::theme;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 /// The dim vertical rule between panel segments.
 pub(crate) fn divider() -> Span<'static> {
@@ -45,6 +46,37 @@ pub(crate) fn link_style() -> Style {
     Style::default()
         .fg(theme::current().accent_primary)
         .add_modifier(ratatui::style::Modifier::UNDERLINED)
+}
+
+/// Keys drawn as buttons, and where: a click on one presses its key.
+pub(crate) type Buttons = Vec<(Rect, KeyEvent)>;
+
+/// The key a hint or button shows, when it shows one key (`c`, `Del`, `^R`),
+/// so a click on it can press that key.
+pub(crate) fn key_event(label: &str) -> Option<KeyEvent> {
+    let (key, modifiers) = match label.strip_prefix('^') {
+        Some(key) => (key, KeyModifiers::CONTROL),
+        None => (label, KeyModifiers::NONE),
+    };
+    let code = match key {
+        "Tab" => KeyCode::Tab,
+        "Del" => KeyCode::Delete,
+        "Esc" => KeyCode::Esc,
+        "Enter" => KeyCode::Enter,
+        _ => {
+            let mut chars = key.chars();
+            let key = chars.next()?;
+            if chars.next().is_some() {
+                return None;
+            }
+            KeyCode::Char(if modifiers.is_empty() {
+                key
+            } else {
+                key.to_ascii_lowercase()
+            })
+        }
+    };
+    Some(KeyEvent::new(code, modifiers))
 }
 
 /// A scrolling list of `lines` in `inner` with a scrollbar on `area`'s right
@@ -214,18 +246,44 @@ pub(crate) fn panel_title(choices: &[&str], width: u16) -> String {
         .map_or_else(String::new, |title| (*title).to_string())
 }
 
-/// A dialog's `[Key] Action` hints, centered in its bottom border `width` wide: the
+/// Draw a dialog's `[Key] Action` hints centered in the bottom border of `area`: the
 /// last hints go first when they do not all fit, and none show if the first does not.
-pub(crate) fn dialog_hints(text: &str, width: u16) -> Line<'static> {
+/// Returns the one-key hints as buttons.
+pub(crate) fn dialog_hints(frame: &mut Frame, area: Rect, text: &str) -> Buttons {
     let mut hints: Vec<&str> = text.trim().split("  ").collect();
-    let fits = |hints: &[&str]| hints.join("  ").width() + 4 <= usize::from(width);
+    let fits = |hints: &[&str]| hints.join("  ").width() + 4 <= usize::from(area.width);
     while !fits(&hints) && hints.len() > 1 {
         hints.pop();
     }
     if !fits(&hints) {
-        return Line::default();
+        return Vec::new();
     }
-    Line::from(format!(" {} ", hints.join("  "))).centered()
+    let line = format!(" {} ", hints.join("  "));
+    let width = |text: &str| u16::try_from(text.width()).unwrap_or(u16::MAX);
+    let line_area = centered_rect_fixed(
+        width(&line),
+        1,
+        Rect {
+            y: area.bottom().saturating_sub(1),
+            height: 1,
+            ..area
+        },
+    );
+    frame.render_widget(line.as_str(), line_area);
+    let mut x = line_area.x + 1;
+    hints
+        .into_iter()
+        .filter_map(|hint| {
+            let place = Rect {
+                x,
+                width: width(hint),
+                ..line_area
+            };
+            x = x.saturating_add(width(hint) + 2);
+            let key = hint.strip_prefix('[')?.split_once(']')?.0;
+            Some((place, key_event(key)?))
+        })
+        .collect()
 }
 
 /// `items` joined with commas, or `none`.
@@ -577,6 +635,18 @@ mod tests {
     use ratatui::{backend::TestBackend, Terminal};
     use std::time::{Duration, SystemTime};
     use unicode_width::UnicodeWidthStr;
+
+    #[test]
+    fn key_event_reads_one_key_hints_only() {
+        assert_eq!(key_event("c"), Some(KeyCode::Char('c').into()));
+        assert_eq!(key_event("Del"), Some(KeyCode::Delete.into()));
+        assert_eq!(
+            key_event("^R"),
+            Some(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL))
+        );
+        assert_eq!(key_event("j/k"), None);
+        assert_eq!(key_event("↑/↓"), None);
+    }
 
     #[test]
     fn centered_rect_fixed_centers_within_area() {

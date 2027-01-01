@@ -15,13 +15,13 @@ pub mod action_menu {
         Frame,
     };
 
-    /// Render the action menu overlay
+    /// Render the action menu overlay; returns its visible rows as buttons.
     pub fn render(
         frame: &mut Frame,
         items: &[ActionMenuItem],
         list_state: &mut ListState,
         title: &str,
-    ) {
+    ) -> crate::ui::helpers::Buttons {
         // Calculate menu dimensions based on content
         let max_label_len = items.iter().map(|i| i.label.len()).max().unwrap_or(20);
         let max_key_len = items.iter().map(|i| i.key.len()).max().unwrap_or(1).max(3);
@@ -86,6 +86,12 @@ pub mod action_menu {
                 .highlight_symbol("▶ ");
             frame.render_stateful_widget(list, inner, list_state);
         }
+        items
+            .iter()
+            .skip(list_state.offset())
+            .zip(inner.rows())
+            .filter_map(|(item, row)| Some((row, crate::ui::helpers::key_event(item.key)?)))
+            .collect()
     }
 }
 pub mod auth {
@@ -145,7 +151,7 @@ pub mod auth {
         connect_after: bool,
         static_challenge_prompt: Option<&str>,
         reveal_secrets: bool,
-    ) {
+    ) -> crate::ui::helpers::Buttons {
         let has_otp_field = static_challenge_prompt.is_some();
         let area = frame.area();
 
@@ -183,11 +189,15 @@ pub mod auth {
         let block = Block::default()
             .borders(Borders::ALL)
             .border_style(Style::default().fg(theme::current().accent_primary))
-            .title(title)
-            .title_bottom(crate::ui::helpers::dialog_hints(footer, popup_area.width));
+            .title(title);
 
         let inner = block.inner(popup_area);
         frame.render_widget(block, popup_area);
+        let mut buttons = crate::ui::helpers::dialog_hints(frame, popup_area, footer);
+        // On the checkbox Enter ticks it rather than submitting.
+        if *focused_field == AuthField::SaveCheckbox {
+            buttons.retain(|(_, key)| key.code != crossterm::event::KeyCode::Enter);
+        }
 
         // ── Per-row builder ──────────────────────────────────────────────
         //
@@ -348,6 +358,7 @@ pub mod auth {
         ]));
 
         frame.render_widget(Paragraph::new(text).alignment(Alignment::Left), inner);
+        buttons
     }
 }
 pub mod whats_new {
@@ -423,7 +434,7 @@ pub mod whats_new {
             .saturating_sub(area.height.saturating_sub(2))
     }
 
-    pub fn render(frame: &mut Frame, from: &str, scroll: u16) {
+    pub fn render(frame: &mut Frame, from: &str, scroll: u16) -> crate::ui::helpers::Buttons {
         let area = centered_rect(85, 85, frame.area());
         crate::ui::helpers::clear_area(frame, area);
         let version = crate::constants::APP_VERSION;
@@ -438,7 +449,7 @@ pub mod whats_new {
             (
                 theme::current().border_focused,
                 format!(" What's new in Vortix {version} "),
-                " [Enter/Esc] Close  [↑/↓] Scroll ",
+                " [Esc] Close  [↑/↓] Scroll ",
             )
         };
         let block = Block::default()
@@ -447,8 +458,7 @@ pub mod whats_new {
             .title(Span::styled(
                 title,
                 Style::default().fg(border).add_modifier(Modifier::BOLD),
-            ))
-            .title_bottom(crate::ui::helpers::dialog_hints(keys, area.width));
+            ));
         frame.render_widget(
             Paragraph::new(lines(from, crate::constants::APP_VERSION))
                 .block(block)
@@ -456,6 +466,7 @@ pub mod whats_new {
                 .scroll((scroll, 0)),
             area,
         );
+        crate::ui::helpers::dialog_hints(frame, area, keys)
     }
 }
 
@@ -501,7 +512,7 @@ pub mod action {
 
     /// What a connect waits for the user to do, in the standard dialog. A
     /// long link shows on one shortened line; `c` copies all of it.
-    pub fn render(frame: &mut Frame, text: &str) {
+    pub fn render(frame: &mut Frame, text: &str) -> crate::ui::helpers::Buttons {
         use super::confirm_dialog::{self, ConfirmDialogConfig};
         let inner = confirm_dialog::text_width(frame.area().width, WIDTH);
         let style = Style::default().fg(theme::current().text_primary);
@@ -541,7 +552,7 @@ pub mod action {
                 width: WIDTH,
                 height,
             },
-        );
+        )
     }
 }
 
@@ -561,7 +572,7 @@ pub mod config_viewer {
     use std::path::PathBuf;
 
     /// Render config file viewer overlay
-    pub fn render(frame: &mut Frame, app: &App) {
+    pub fn render(frame: &mut Frame, app: &App) -> crate::ui::helpers::Buttons {
         let area = centered_rect(85, 85, frame.area());
 
         // Clear the background
@@ -592,14 +603,11 @@ pub mod config_viewer {
         let block = Block::default()
             .borders(Borders::ALL)
             .border_style(Style::default().fg(theme::current().border_focused))
-            .title(title)
-            .title_bottom(crate::ui::helpers::dialog_hints(
-                " [Esc] Close  [↑/↓] Scroll ",
-                area.width,
-            ));
+            .title(title);
 
         let inner = block.inner(area);
         frame.render_widget(block, area);
+        let buttons = crate::ui::helpers::dialog_hints(frame, area, " [Esc] Close  [↑/↓] Scroll ");
 
         // Show the file path at the top
         let path_style = Style::default().fg(theme::current().key_hint_desc);
@@ -666,6 +674,7 @@ pub mod config_viewer {
         };
 
         frame.render_stateful_widget(scrollbar, scroll_area, &mut scrollbar_state);
+        buttons
     }
 
     /// Inline profile blocks whose body is a secret.
@@ -875,9 +884,10 @@ pub mod config_viewer {
 pub mod confirm_dialog {
     //! The one dialog every popup uses: a title, a body and two choices.
 
+    use crate::ui::helpers::Buttons;
     use crate::ui::theme;
     use ratatui::{
-        layout::Rect,
+        layout::{Constraint, Flex, Layout, Rect},
         style::{Color, Modifier, Style},
         text::{Line, Span},
         widgets::{Block, Borders, Paragraph},
@@ -909,8 +919,8 @@ pub mod confirm_dialog {
         usize::from(width.min(frame_width.saturating_sub(4)).saturating_sub(4))
     }
 
-    /// Render a centered dialog with its two choices.
-    pub fn render(frame: &mut Frame, config: ConfirmDialogConfig) {
+    /// Render a centered dialog with its two choices; returns them as buttons.
+    pub fn render(frame: &mut Frame, config: ConfirmDialogConfig) -> Buttons {
         let area = frame.area();
         let width = config.width.min(area.width.saturating_sub(4));
         let height = config.height.min(area.height.saturating_sub(2));
@@ -957,21 +967,38 @@ pub mod confirm_dialog {
 
         let [(yes_key, yes), (no_key, no)] = config.choices;
         let mark = |selected: bool| if selected { "▸ " } else { "  " };
-        let yes_label = format!("{}[{yes_key}] {yes} ", mark(config.confirm_selected));
-        let no_label = format!("{}[{no_key}] {no} ", mark(!config.confirm_selected));
-
-        let mut lines = config.body;
-        lines.push(Line::from(""));
-        lines.push(
-            Line::from(vec![
-                Span::styled(yes_label, yes_style),
-                Span::styled("  ", Style::default()),
-                Span::styled(no_label, no_style),
-            ])
-            .centered(),
+        let yes_label = Span::styled(
+            format!("{}[{yes_key}] {yes} ", mark(config.confirm_selected)),
+            yes_style,
+        );
+        let no_label = Span::styled(
+            format!("{}[{no_key}] {no} ", mark(!config.confirm_selected)),
+            no_style,
         );
 
-        frame.render_widget(Paragraph::new(lines), inner);
+        // The choices sit below the body and a blank line.
+        let choices_y = inner.y + u16::try_from(config.body.len() + 1).unwrap_or(u16::MAX);
+        frame.render_widget(Paragraph::new(config.body), inner);
+        if choices_y >= inner.bottom() {
+            return Vec::new();
+        }
+        let [yes_area, _, no_area] = Layout::horizontal([
+            Constraint::Length(u16::try_from(yes_label.width()).unwrap_or(u16::MAX)),
+            Constraint::Length(2),
+            Constraint::Length(u16::try_from(no_label.width()).unwrap_or(u16::MAX)),
+        ])
+        .flex(Flex::Center)
+        .areas(Rect {
+            y: choices_y,
+            height: 1,
+            ..inner
+        });
+        frame.render_widget(yes_label, yes_area);
+        frame.render_widget(no_label, no_area);
+        [(yes_area, yes_key), (no_area, no_key)]
+            .into_iter()
+            .filter_map(|(area, key)| Some((area, crate::ui::helpers::key_event(key)?)))
+            .collect()
     }
 }
 pub mod help {
@@ -1026,6 +1053,8 @@ pub mod help {
                 ("y", "Copy public IPv4 to clipboard"),
                 ("Mouse drag", "Select text; release copies it"),
                 ("Click link", "Open it in your browser"),
+                ("Click", "Press a shown key, focus a panel, pick a profile"),
+                ("Mouse wheel", "Scroll the panel under the pointer"),
                 ("Tab/S-Tab, l/h", "Next / Previous panel"),
                 ("F1-F5", "Jump to panel (Prof/Det/Chart/Sec/Log)"),
                 ("z", "Zoom focused panel"),
@@ -1254,7 +1283,7 @@ pub mod help {
             .collect()
     }
 
-    pub fn render(frame: &mut Frame, scroll: u16, tab: HelpTab) {
+    pub fn render(frame: &mut Frame, scroll: u16, tab: HelpTab) -> crate::ui::helpers::Buttons {
         let area = frame.area();
         let width = overlay_width(area.width);
         let height = area
@@ -1262,7 +1291,7 @@ pub mod help {
             .saturating_sub(2)
             .min(state::HELP_OVERLAY_MAX_HEIGHT);
         if width == 0 || height == 0 {
-            return;
+            return Vec::new();
         }
 
         let overlay = Rect {
@@ -1282,14 +1311,15 @@ pub mod help {
                 Style::default()
                     .fg(theme::current().accent_primary)
                     .add_modifier(Modifier::BOLD),
-            ))
-            .title_bottom(Span::styled(
-                " Tab next · Shift+Tab prev · ↑↓ j/k scroll · ? close ",
-                Style::default().fg(theme::current().key_hint_desc),
             ));
 
         let inner = block.inner(overlay);
         frame.render_widget(block, overlay);
+        let buttons = crate::ui::helpers::dialog_hints(
+            frame,
+            overlay,
+            " [Esc] Close  [Tab] Next tab  [↑/↓] Scroll ",
+        );
 
         // Top strip = tabs. Below = active tab content. Layout the inner
         // area into [tabs | divider | content].
@@ -1318,6 +1348,7 @@ pub mod help {
             .saturating_sub(content_height);
         let paragraph = Paragraph::new(lines).scroll((scroll.min(max_scroll), 0));
         frame.render_widget(paragraph, chunks[2]);
+        buttons
     }
 
     /// Render the browser-style tab strip across the top of the overlay.
@@ -1745,7 +1776,7 @@ pub mod import {
         Frame,
     };
 
-    pub fn render(frame: &mut Frame, path: &str, cursor: usize) {
+    pub fn render(frame: &mut Frame, path: &str, cursor: usize) -> crate::ui::helpers::Buttons {
         let area = frame.area();
         let popup_area = crate::ui::helpers::centered_rect_fixed(
             58.min(area.width.saturating_sub(2)),
@@ -1758,14 +1789,12 @@ pub mod import {
         let block = Block::default()
             .borders(Borders::ALL)
             .border_style(Style::default().fg(theme::current().accent_primary))
-            .title(constants::TITLE_IMPORT_PROFILE)
-            .title_bottom(crate::ui::helpers::dialog_hints(
-                constants::TITLE_IMPORT_FOOTER,
-                popup_area.width,
-            ));
+            .title(constants::TITLE_IMPORT_PROFILE);
 
         let inner = block.inner(popup_area);
         frame.render_widget(block, popup_area);
+        let buttons =
+            crate::ui::helpers::dialog_hints(frame, popup_area, constants::TITLE_IMPORT_FOOTER);
 
         let (before, cursor_char, after) = crate::ui::helpers::text_window(
             path,
@@ -1834,6 +1863,7 @@ pub mod import {
         }
 
         frame.render_widget(Paragraph::new(text).alignment(Alignment::Left), inner);
+        buttons
     }
 
     #[cfg(test)]
@@ -1845,7 +1875,9 @@ pub mod import {
         fn supported_formats_remain_visible_at_minimum_terminal_size() {
             let mut terminal = Terminal::new(TestBackend::new(60, 20)).unwrap();
             terminal
-                .draw(|frame| render(frame, "/tmp/profiles", 13))
+                .draw(|frame| {
+                    render(frame, "/tmp/profiles", 13);
+                })
                 .unwrap();
             let buffer = terminal.backend().buffer();
             let output = buffer
@@ -1912,7 +1944,7 @@ pub mod rename {
         Frame,
     };
 
-    pub fn render(frame: &mut Frame, name: &str, cursor: usize) {
+    pub fn render(frame: &mut Frame, name: &str, cursor: usize) -> crate::ui::helpers::Buttons {
         let area = frame.area();
         let width = 45u16.min(area.width.saturating_sub(4));
         let height = 5u16;
@@ -1933,14 +1965,12 @@ pub mod rename {
                 Style::default()
                     .fg(theme::current().accent_primary)
                     .add_modifier(Modifier::BOLD),
-            ))
-            .title_bottom(crate::ui::helpers::dialog_hints(
-                " [Enter] Rename  [Esc] Cancel ",
-                width,
             ));
 
         let inner = block.inner(overlay);
         frame.render_widget(block, overlay);
+        let buttons =
+            crate::ui::helpers::dialog_hints(frame, overlay, " [Enter] Rename  [Esc] Cancel ");
 
         // "> " leads the field; the window keeps the cursor on screen.
         let (before, cursor_char, after) = crate::ui::helpers::text_window(
@@ -1963,6 +1993,7 @@ pub mod rename {
             Paragraph::new(Line::from(spans)).alignment(ratatui::layout::Alignment::Left),
             inner,
         );
+        buttons
     }
 }
 pub mod search {
@@ -2106,13 +2137,12 @@ pub mod toast {
         ))
     }
 
-    /// Render toast notification (anchored to top-right corner)
-    pub fn render(frame: &mut Frame, app: &App) {
+    /// Render toast notification (anchored to top-right corner); returns where
+    /// it is and its hint as a button.
+    pub fn render(frame: &mut Frame, app: &App) -> Option<(Rect, crate::ui::helpers::Buttons)> {
         if let Some(ref toast) = app.toast {
             let area = frame.area();
-            let Some((toast_area, lines)) = toast_geometry(area, &toast.message) else {
-                return;
-            };
+            let (toast_area, lines) = toast_geometry(area, &toast.message)?;
 
             crate::ui::helpers::clear_area(frame, toast_area);
 
@@ -2137,14 +2167,11 @@ pub mod toast {
                         .fg(t.text_dark)
                         .bg(bg_color)
                         .add_modifier(Modifier::BOLD),
-                ))
-                .title_bottom(crate::ui::helpers::dialog_hints(
-                    " [Esc] Dismiss ",
-                    toast_area.width,
                 ));
 
             let inner_area = block.inner(toast_area);
             frame.render_widget(block, toast_area);
+            let buttons = crate::ui::helpers::dialog_hints(frame, toast_area, " [Esc] Dismiss ");
 
             let vertical_chunks = Layout::vertical([
                 Constraint::Fill(1),
@@ -2157,6 +2184,9 @@ pub mod toast {
                 .alignment(Alignment::Center);
 
             frame.render_widget(paragraph, vertical_chunks[1]);
+            Some((toast_area, buttons))
+        } else {
+            None
         }
     }
 
@@ -2187,8 +2217,9 @@ pub mod toast {
                 "fundamentalism",
             ];
             app.show_toast(words.join(" "), crate::app::state::ToastType::Error);
-            let screen =
-                crate::ui::dashboard::render_to_string(80, 24, |frame, _| render(frame, &app));
+            let screen = crate::ui::dashboard::render_to_string(80, 24, |frame, _| {
+                render(frame, &app);
+            });
             for word in words {
                 assert!(screen.contains(word), "{word}: {screen}");
             }

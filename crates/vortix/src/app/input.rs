@@ -103,25 +103,14 @@ impl App {
             return;
         }
         // 'q' in normal mode: exit immediately. Active VPN sessions persist.
-        if key.code == KeyCode::Char('q')
-            && self.input_mode == InputMode::Normal
-            && !self.show_config
-            && !self.show_action_menu
-            && !self.show_bulk_menu
-        {
+        if key.code == KeyCode::Char('q') && self.no_popup_open() {
             self.handle_message(Message::Quit);
             return;
         }
 
         // 2. Dismiss a dashboard toast on Esc. Active overlays own Esc so one
         // keypress always closes the interaction the user is looking at.
-        if key.code == KeyCode::Esc
-            && self.toast.is_some()
-            && self.input_mode == InputMode::Normal
-            && !self.show_config
-            && !self.show_action_menu
-            && !self.show_bulk_menu
-        {
+        if key.code == KeyCode::Esc && self.toast.is_some() && self.no_popup_open() {
             self.toast = None;
             return;
         }
@@ -455,6 +444,7 @@ impl App {
                     to: at,
                     released: false,
                 });
+                self.pressed = self.button_at(at);
                 false
             }
             MouseEventKind::Drag(MouseButton::Left) => {
@@ -464,13 +454,9 @@ impl App {
                 true
             }
             MouseEventKind::Up(MouseButton::Left) => {
-                // A click, not a drag: open the link under it, if any.
-                if self
+                let clicked = self
                     .selection
-                    .is_some_and(|selection| selection.from == selection.to)
-                {
-                    self.click = Some(at);
-                }
+                    .is_some_and(|selection| selection.from == selection.to);
                 self.selection = self
                     .selection
                     .filter(|selection| selection.from != selection.to)
@@ -478,6 +464,19 @@ impl App {
                         released: true,
                         ..selection
                     });
+                // A click, not a drag: press the button under it, else open
+                // the link under it, if any.
+                let pressed = self.pressed.take();
+                if clicked {
+                    match pressed.filter(|&button| self.button_at(at) == Some(button)) {
+                        // Pressed once: the buttons are stale until the next frame.
+                        Some((_, key)) => {
+                            self.buttons.clear();
+                            self.handle_key(key);
+                        }
+                        None => self.click = Some(at),
+                    }
+                }
                 true
             }
             _ => false,

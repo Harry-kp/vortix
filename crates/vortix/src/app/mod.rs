@@ -184,6 +184,11 @@ pub struct App {
     /// Where the mouse was clicked (not dragged), for the link under it once
     /// the frame is drawn.
     pub(crate) click: Option<ratatui::layout::Position>,
+    /// The keys the last frame drew as buttons, and where; a click presses one.
+    pub(crate) buttons: crate::ui::helpers::Buttons,
+    /// The button under the last press; the release presses it only if it is
+    /// still there, so a popup that opens in between is not answered blind.
+    pub(crate) pressed: Option<(Rect, crossterm::event::KeyEvent)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -257,6 +262,8 @@ impl App {
             terminal_size: (0, 0),
             selection: None,
             click: None,
+            buttons: Vec::new(),
+            pressed: None,
         };
 
         // Select first profile if available
@@ -408,6 +415,8 @@ impl App {
             terminal_size: (80, 24),
             selection: None,
             click: None,
+            buttons: Vec::new(),
+            pressed: None,
         }
     }
 }
