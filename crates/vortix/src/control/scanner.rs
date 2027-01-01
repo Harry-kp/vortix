@@ -672,7 +672,12 @@ mod tests {
     /// An OpenVPN-only host has no `wg`; its live tun is not `WireGuard`.
     #[test]
     fn a_tun_device_is_still_guessed_without_wg_installed() {
-        let live = crate::platform::available_network_interfaces().remove(0);
+        let Some(live) = crate::platform::available_network_interfaces()
+            .into_iter()
+            .find(|name| crate::platform::interface_exists(name))
+        else {
+            return;
+        };
         let devices = [(live, "1500".to_string(), "10.8.0.2".to_string())];
         let runner = crate::process::MockRunner::new();
         runner.expect(

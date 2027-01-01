@@ -726,15 +726,13 @@ impl WgTunnel {
     /// Whether `wg` knows the interface; `None` when `wg` could not answer.
     #[must_use]
     pub fn is_wireguard(interface_name: &str) -> Option<bool> {
-        crate::process::run(
-            CommandSpec::oneshot(
-                "wg",
-                vec!["show".into(), interface_name.into(), "listen-port".into()],
-            )
-            .timeout(Duration::from_secs(2)),
-        )
-        .ok()
-        .map(|output| output.success())
+        // `wg` reads these names as keywords, never as an interface.
+        if matches!(interface_name, "all" | "interfaces") {
+            return None;
+        }
+        crate::process::simple_output("wg", &["show", interface_name, "listen-port"])
+            .and_then(|output| output.exit_status.code)
+            .map(|code| code == 0)
     }
 
     /// No answer from `wg` is not absence, so the kernel decides then.
@@ -1936,7 +1934,12 @@ mod tests {
 
     #[test]
     fn presence_comes_from_wg_exit_or_the_kernel_never_from_a_readable_status() {
-        let live = crate::platform::available_network_interfaces().remove(0);
+        let Some(live) = crate::platform::available_network_interfaces()
+            .into_iter()
+            .find(|name| crate::platform::interface_exists(name))
+        else {
+            return;
+        };
         let exists = |answers, interface: &str| {
             let runner = MockRunner::new();
             runner.expect(SpecMatcher::ExactProgram("wg".into()), answers);
@@ -1944,6 +1947,7 @@ mod tests {
         };
 
         assert!(exists(unreadable_status(), "wg-none"));
+        assert!(!exists(unreadable_status(), "all"));
         assert!(!exists(
             ScriptedOutcome::Failure("No such device".into()),
             &live
