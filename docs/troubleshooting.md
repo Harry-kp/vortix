@@ -239,6 +239,17 @@ sudo vortix release-killswitch
 It touches only Vortix's own rules. On Linux it also removes iptables chains left by Vortix
 0.4.x. The kill switch needs `nft` on Linux.
 
+**Using UFW or another firewall on Linux.** Vortix never changes another firewall's rules. The
+kill switch uses its own `nftables` table, there only while it blocks traffic (always, in
+`vpn-only`), and a connection must pass both. With UFW's default setup (deny incoming, allow
+outgoing) nothing needs changing. If your firewall also blocks outgoing traffic, allow the VPN
+server's port and the tunnel out:
+
+```bash
+sudo ufw allow out 51820/udp      # the server's port: WireGuard usually 51820, OpenVPN 1194
+sudo ufw allow out on <tunnel>    # the interface shown next to VPN IP in Details
+```
+
 **"App leak detected — … sends outside the VPN".** That app has connections that skip the
 tunnel: on macOS usually ones it opened before the tunnel came up; an app bound to the Wi-Fi or
 Ethernet device; or IPv6 traffic next to a tunnel that carries only IPv4. Set the kill switch to
