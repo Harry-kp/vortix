@@ -138,8 +138,8 @@ fn start() -> Result<Watch, String> {
         .and_then(|format| drop_reason(&format));
     let (reason_at, netfilter_drop) = drop_reason.unwrap_or_default();
     let mut ebpf = EbpfLoader::new()
-        .set_global("DROP_REASON_AT", &reason_at, true)
-        .set_global("NETFILTER_DROP", &netfilter_drop, true)
+        .override_global("DROP_REASON_AT", &reason_at, true)
+        .override_global("NETFILTER_DROP", &netfilter_drop, true)
         .load(aya::include_bytes_aligned!("connects.bpf.o"))
         .map_err(|e| e.to_string())?;
     // The loader parsed the kernel's type data (several MB); glibc keeps that freed memory.
