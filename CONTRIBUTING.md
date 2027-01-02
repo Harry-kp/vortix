@@ -40,6 +40,7 @@ Pull requests I will close:
 - A background daemon or privileged helper (removed on purpose)
 - Reformatting or renaming in files the change does not otherwise touch
 - A behaviour change or bug fix with no test that fails without it
+- Adding your own company's service or product, unless an issue asked for it first
 
 ## Development workflow
 
