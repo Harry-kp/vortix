@@ -251,11 +251,21 @@ impl App {
             .iter()
             .find(|(_, text)| self.hidden_action.as_ref() != Some(*text));
         if let (Some((profile_id, text)), InputMode::Normal) = (next, &self.input_mode) {
+            self.close_views_over_dialogs();
             self.input_mode = InputMode::Action {
                 profile_id: profile_id.clone(),
                 text: text.clone(),
             };
         }
+    }
+
+    /// Close what would draw over a dialog that must be seen to be answered.
+    fn close_views_over_dialogs(&mut self) {
+        self.show_config = false;
+        self.cached_config = None;
+        self.show_action_menu = false;
+        self.show_bulk_menu = false;
+        self.zoomed_panel = None;
     }
 
     /// Show a pending engine prompt once no other dialog owns the screen.
@@ -273,12 +283,7 @@ impl App {
                     && self.answered_prompt < prompt.id
                     && matches!(self.input_mode, InputMode::Normal) =>
             {
-                // It must be seen to be answered: nothing may draw over it.
-                self.show_config = false;
-                self.cached_config = None;
-                self.show_action_menu = false;
-                self.show_bulk_menu = false;
-                self.zoomed_panel = None;
+                self.close_views_over_dialogs();
                 self.control_prompt = Some(prompt.id);
                 let (username, password) = match self
                     .control

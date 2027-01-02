@@ -6,6 +6,7 @@ mod security;
 mod sidebar;
 
 use super::helpers::centered_rect;
+use super::helpers::Buttons;
 use crate::app::{App, FocusedPanel, InputMode};
 use crate::{constants, message, ui::theme};
 use ratatui::{
@@ -20,6 +21,7 @@ use unicode_width::UnicodeWidthStr;
 /// Render the dashboard view
 pub fn render(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
+    app.buttons.clear();
 
     if area.width < constants::MIN_TERMINAL_WIDTH || area.height < constants::MIN_TERMINAL_HEIGHT {
         let msg = format!(
@@ -47,7 +49,7 @@ pub fn render(frame: &mut Frame, app: &mut App) {
     .split(area);
 
     header::render(frame, app, chunks[0]);
-    super::footer::render_dashboard(frame, app, chunks[2]);
+    app.buttons = super::footer::render_dashboard(frame, app, chunks[2]);
 
     // Sidebar (profiles over details) | workspace.
     let main_layout = Layout::horizontal([Constraint::Percentage(32), Constraint::Percentage(68)])
@@ -114,7 +116,50 @@ pub fn render(frame: &mut Frame, app: &mut App) {
         .insert(crate::app::FocusedPanel::Logs, dash_chunks[1]);
 
     render_zoomed(frame, app);
+    if app.no_popup_open() {
+        let hints = panel_hint_buttons(frame, app);
+        app.buttons.extend(hints);
+    }
     render_overlays(frame, app);
+}
+
+/// Keys a panel shows are buttons too: its `[f]`, where `border_hint` draws
+/// it, and the `[i]` of an empty dashboard. The press focuses the panel and
+/// the release presses the key.
+fn panel_hint_buttons(frame: &mut Frame, app: &App) -> Buttons {
+    let buffer: &ratatui::buffer::Buffer = frame.buffer_mut();
+    let drawn =
+        |place: Rect| -> String { place.positions().map(|at| buffer[at].symbol()).collect() };
+    let flips = [
+        constants::FLIP_WHY_HINT,
+        constants::FLIP_APPS_HINT,
+        constants::FLIP_ROUTES_HINT,
+        constants::FLIP_BACK_HINT,
+    ];
+    let mut buttons = Vec::new();
+    for area in app.panel_areas.values() {
+        let flip = flips.iter().find_map(|hint| {
+            let width = u16::try_from(hint.width()).ok()?;
+            let place = Rect::new(
+                area.right().checked_sub(width + 1)?,
+                area.bottom().checked_sub(1)?,
+                width,
+                1,
+            );
+            (drawn(place) == *hint).then_some(place)
+        });
+        buttons.extend(flip.zip(crate::ui::helpers::key_event("f")));
+        if app.runtime.profiles.is_empty() {
+            let add = area
+                .rows()
+                .flat_map(Rect::positions)
+                .filter(|&at| buffer[at].symbol() == "[")
+                .map(|at| Rect::new(at.x, at.y, 3, 1).intersection(*area))
+                .find(|&place| drawn(place) == "[i]");
+            buttons.extend(add.zip(crate::ui::helpers::key_event("i")));
+        }
+    }
+    buttons
 }
 
 /// The zoomed panel, drawn over the dashboard.
@@ -182,15 +227,19 @@ fn render_animated_panel(
 }
 
 fn render_overlays(frame: &mut Frame, app: &mut App) {
+    // An open popup takes the clicks: only its own buttons stay.
+    if app.input_mode != InputMode::Normal {
+        app.buttons.clear();
+    }
     match &app.input_mode {
         InputMode::Import { path, cursor } => {
-            super::overlays::import::render(frame, path, *cursor);
+            app.buttons = super::overlays::import::render(frame, path, *cursor);
         }
         InputMode::ConfirmDelete {
             name,
             confirm_selected,
             ..
-        } => render_delete_confirm(frame, name, *confirm_selected),
+        } => app.buttons = render_delete_confirm(frame, name, *confirm_selected),
         InputMode::AuthPrompt {
             profile_name,
             username,
@@ -205,25 +254,29 @@ fn render_overlays(frame: &mut Frame, app: &mut App) {
             reveal_secrets,
             static_challenge_prompt,
             ..
-        } => super::overlays::auth::render(
-            frame,
-            profile_name,
-            username,
-            *username_cursor,
-            password,
-            *password_cursor,
-            otp,
-            *otp_cursor,
-            focused_field,
-            *save_credentials,
-            *connect_after,
-            static_challenge_prompt.as_deref(),
-            *reveal_secrets,
-        ),
+        } => {
+            app.buttons = super::overlays::auth::render(
+                frame,
+                profile_name,
+                username,
+                *username_cursor,
+                password,
+                *password_cursor,
+                otp,
+                *otp_cursor,
+                focused_field,
+                *save_credentials,
+                *connect_after,
+                static_challenge_prompt.as_deref(),
+                *reveal_secrets,
+            );
+        }
         InputMode::Rename {
             new_name, cursor, ..
-        } => super::overlays::rename::render(frame, new_name, *cursor),
-        InputMode::Help { scroll, tab } => super::overlays::help::render(frame, *scroll, *tab),
+        } => app.buttons = super::overlays::rename::render(frame, new_name, *cursor),
+        InputMode::Help { scroll, tab } => {
+            app.buttons = super::overlays::help::render(frame, *scroll, *tab);
+        }
         InputMode::Search { query, cursor, .. } => {
             super::overlays::search::render(frame, app, query, *cursor, app.runtime.profiles.len());
         }
@@ -233,24 +286,30 @@ fn render_overlays(frame: &mut Frame, app: &mut App) {
             shared,
             confirm_selected,
             ..
-        } => render_switch_confirm(frame, app, current_id, shared, to_name, *confirm_selected),
+        } => {
+            app.buttons =
+                render_switch_confirm(frame, app, current_id, shared, to_name, *confirm_selected);
+        }
         InputMode::ConfirmDisconnectAll {
             count,
             confirm_selected,
-        } => render_disconnect_all_confirm(frame, *count, *confirm_selected),
-        InputMode::Action { text, .. } => super::overlays::action::render(frame, text),
+        } => app.buttons = render_disconnect_all_confirm(frame, *count, *confirm_selected),
+        InputMode::Action { text, .. } => {
+            app.buttons = super::overlays::action::render(frame, text);
+        }
         InputMode::ConfirmTakeover {
             driver,
             confirm_selected,
-        } => render_takeover_confirm(frame, *driver, *confirm_selected),
+        } => app.buttons = render_takeover_confirm(frame, *driver, *confirm_selected),
         InputMode::WhatsNew { from, scroll } => {
-            super::overlays::whats_new::render(frame, from, *scroll);
+            app.buttons = super::overlays::whats_new::render(frame, from, *scroll);
         }
         InputMode::Normal => {}
     }
 
     if app.show_config {
-        super::overlays::config_viewer::render(frame, app);
+        let buttons = super::overlays::config_viewer::render(frame, app);
+        app.buttons.extend(buttons);
     }
 
     if app.show_action_menu || app.show_bulk_menu {
@@ -260,12 +319,17 @@ fn render_overlays(frame: &mut Frame, app: &mut App) {
             (message::get_single_actions(&app.focused_panel), "Actions")
         };
 
-        super::overlays::action_menu::render(frame, &actions, &mut app.action_menu_state, title);
+        app.buttons = super::overlays::action_menu::render(
+            frame,
+            &actions,
+            &mut app.action_menu_state,
+            title,
+        );
     }
 }
 
 /// The overlay confirming a profile deletion.
-fn render_delete_confirm(frame: &mut Frame, name: &str, confirm_selected: bool) {
+fn render_delete_confirm(frame: &mut Frame, name: &str, confirm_selected: bool) -> Buttons {
     use super::overlays::confirm_dialog::{self, ConfirmDialogConfig};
 
     let dialog_w: u16 = 50;
@@ -298,7 +362,7 @@ fn render_delete_confirm(frame: &mut Frame, name: &str, confirm_selected: bool) 
             width: dialog_w,
             height: 7,
         },
-    );
+    )
 }
 
 /// The overlay offering to stop a mesh vendor's own app so Vortix runs it.
@@ -306,7 +370,7 @@ fn render_takeover_confirm(
     frame: &mut Frame,
     driver: crate::mesh::MeshDriver,
     confirm_selected: bool,
-) {
+) -> Buttons {
     use super::overlays::confirm_dialog::{self, ConfirmDialogConfig};
     let text = |line: String| Line::from(Span::raw(line));
     let [install, start] = crate::mesh::restore_commands(driver);
@@ -331,11 +395,15 @@ fn render_takeover_confirm(
             width: 56,
             height: 14,
         },
-    );
+    )
 }
 
 /// The overlay confirming that every active tunnel should come down.
-fn render_disconnect_all_confirm(frame: &mut Frame, count: usize, confirm_selected: bool) {
+fn render_disconnect_all_confirm(
+    frame: &mut Frame,
+    count: usize,
+    confirm_selected: bool,
+) -> Buttons {
     use super::overlays::confirm_dialog::{self, ConfirmDialogConfig};
 
     // Shift+D from the sidebar
@@ -370,7 +438,7 @@ fn render_disconnect_all_confirm(frame: &mut Frame, count: usize, confirm_select
             width: 50,
             height: 7,
         },
-    );
+    )
 }
 
 /// The dialog offering to switch to a profile that conflicts with a running
@@ -382,7 +450,7 @@ fn render_switch_confirm(
     shared: &[crate::cidr::Cidr],
     to_name: &str,
     confirm_selected: bool,
-) {
+) -> Buttons {
     use super::overlays::confirm_dialog::{self, ConfirmDialogConfig};
 
     let inner_width = confirm_dialog::text_width(frame.area().width, 64);
@@ -460,7 +528,7 @@ fn render_switch_confirm(
             width: 64,
             height: 10,
         },
-    );
+    )
 }
 
 /// A panel drawn into a `width`×`height` test terminal, one text line per row.

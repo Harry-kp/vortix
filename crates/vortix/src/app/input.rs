@@ -103,25 +103,14 @@ impl App {
             return;
         }
         // 'q' in normal mode: exit immediately. Active VPN sessions persist.
-        if key.code == KeyCode::Char('q')
-            && self.input_mode == InputMode::Normal
-            && !self.show_config
-            && !self.show_action_menu
-            && !self.show_bulk_menu
-        {
+        if key.code == KeyCode::Char('q') && self.no_popup_open() {
             self.handle_message(Message::Quit);
             return;
         }
 
         // 2. Dismiss a dashboard toast on Esc. Active overlays own Esc so one
         // keypress always closes the interaction the user is looking at.
-        if key.code == KeyCode::Esc
-            && self.toast.is_some()
-            && self.input_mode == InputMode::Normal
-            && !self.show_config
-            && !self.show_action_menu
-            && !self.show_bulk_menu
-        {
+        if key.code == KeyCode::Esc && self.toast.is_some() && self.no_popup_open() {
             self.toast = None;
             return;
         }
@@ -244,6 +233,13 @@ impl App {
                             tab.next()
                         };
                         scroll = 0;
+                    }
+                    KeyCode::Char(digit @ '1'..='9') => {
+                        let index = usize::from(digit as u8 - b'1');
+                        if let Some(&picked) = crate::app::state::HelpTab::ALL.get(index) {
+                            tab = picked;
+                            scroll = 0;
+                        }
                     }
                     KeyCode::Down | KeyCode::Char('j') => {
                         scroll = scroll.saturating_add(1).min(max_scroll);
@@ -455,6 +451,7 @@ impl App {
                     to: at,
                     released: false,
                 });
+                self.pressed = self.button_at(at);
                 false
             }
             MouseEventKind::Drag(MouseButton::Left) => {
@@ -464,13 +461,9 @@ impl App {
                 true
             }
             MouseEventKind::Up(MouseButton::Left) => {
-                // A click, not a drag: open the link under it, if any.
-                if self
+                let clicked = self
                     .selection
-                    .is_some_and(|selection| selection.from == selection.to)
-                {
-                    self.click = Some(at);
-                }
+                    .is_some_and(|selection| selection.from == selection.to);
                 self.selection = self
                     .selection
                     .filter(|selection| selection.from != selection.to)
@@ -478,6 +471,22 @@ impl App {
                         released: true,
                         ..selection
                     });
+                // A click, not a drag: press the button under it, else open
+                // the link under it, if any.
+                let pressed = self.pressed.take();
+                let now = std::time::Instant::now();
+                let double = self
+                    .pressed_at
+                    .is_some_and(|last| now.duration_since(last) < constants::DOUBLE_CLICK);
+                if clicked {
+                    match pressed.filter(|&button| !double && self.button_at(at) == Some(button)) {
+                        Some((_, key)) => {
+                            self.pressed_at = Some(now);
+                            self.handle_key(key);
+                        }
+                        None => self.click = Some(at),
+                    }
+                }
                 true
             }
             _ => false,
@@ -668,11 +677,6 @@ impl crate::app::App {
                 *focused_field = next_auth_field(focused_field, key.code, has_otp_field);
             }
             KeyCode::Enter => {
-                // On SaveCheckbox, toggle the checkbox instead of submitting
-                if *focused_field == AuthField::SaveCheckbox {
-                    *save_credentials = !*save_credentials;
-                    return;
-                }
                 // Require username/password non-empty.
                 if username.is_empty() || password.is_empty() {
                     self.show_toast(

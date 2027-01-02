@@ -244,6 +244,10 @@ pub const TITLE_IMPORT_PROFILE: &str = " Add a VPN ";
 pub const TITLE_IMPORT_FOOTER: &str = " [Enter] Add  [Esc] Cancel ";
 pub const PROMPT_IMPORT_PATH: &str = "Paste a path, link or name:";
 
+/// A second click on a button this soon after the last press is the rest of a
+/// double-click, not a second press.
+pub const DOUBLE_CLICK: std::time::Duration = std::time::Duration::from_millis(400);
+
 /// How often the TUI reads which tunnel each app's connections use.
 pub const APPS_CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(3);
 /// How long a connection stays in the Apps view after it closed.

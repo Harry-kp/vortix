@@ -28,9 +28,10 @@ pub fn render(frame: &mut Frame, app: &mut App) {
         // Base view
         dashboard::render(frame, app);
 
-        // Render toast notification if present
-        if app.toast.is_some() {
-            overlays::toast::render(frame, app);
+        // The toast covers the buttons under it.
+        if let Some((area, buttons)) = overlays::toast::render(frame, app) {
+            app.buttons.retain(|(button, _)| !button.intersects(area));
+            app.buttons.extend(buttons);
         }
     });
     if let Some(selection) = app.selection {

@@ -1159,6 +1159,155 @@ fn up_from_a_following_log_steps_one_line_from_the_end() {
     assert!(!app.logs_auto_scroll);
 }
 
+/// The credentials dialog says `[Enter] Save`: Enter tries to save from every
+/// field, the save box included, and Space ticks the box.
+#[test]
+fn enter_saves_the_credentials_from_the_save_box() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let mut app = test_app();
+    app.input_mode = InputMode::AuthPrompt {
+        profile_id: crate::profile::ProfileId::new("work"),
+        profile_name: "work".to_string(),
+        username: String::new().into(),
+        username_cursor: 0,
+        password: String::new().into(),
+        password_cursor: 0,
+        otp: String::new().into(),
+        otp_cursor: 0,
+        focused_field: AuthField::SaveCheckbox,
+        save_credentials: true,
+        connect_after: false,
+        static_challenge_prompt: None,
+        reveal_secrets: false,
+    };
+    app.handle_key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE));
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(matches!(
+        app.input_mode,
+        InputMode::AuthPrompt {
+            save_credentials: false,
+            ..
+        }
+    ));
+    assert!(
+        app.toast
+            .as_ref()
+            .is_some_and(|toast| toast.message.contains("required")),
+        "Enter tried to save, and the empty fields stopped it"
+    );
+}
+
+/// Footer hints, dialog choices, popup and panel hints and menu rows are
+/// buttons: a click presses the key they show, once, and an open popup takes
+/// every click.
+#[test]
+fn a_click_presses_the_key_a_button_shows() {
+    use crate::app::state::HelpTab;
+    use crossterm::event::{
+        KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+    };
+
+    let mut app = test_app();
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+    // Draws a frame, then clicks where `text` is lowest on screen, `times`
+    // times with a frame between, as a double-click arrives. Each call is a
+    // new click, not the rest of the last call's double-click.
+    let mut click = |app: &mut App, text: &str, times: usize| {
+        app.pressed_at = None;
+        terminal.draw(|f| crate::ui::render(f, app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let (width, height) = (buffer.area.width, buffer.area.height);
+        let (column, row) = (0..height)
+            .rev()
+            .flat_map(|y| (0..width).map(move |x| (x, y)))
+            .find(|&(x, y)| {
+                (x..width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+                    .starts_with(text)
+            })
+            .unwrap_or_else(|| panic!("{text} is not on screen"));
+        for _ in 0..times {
+            terminal.draw(|f| crate::ui::render(f, app)).unwrap();
+            for kind in [
+                MouseEventKind::Down(MouseButton::Left),
+                MouseEventKind::Up(MouseButton::Left),
+            ] {
+                app.handle_mouse(MouseEvent {
+                    kind,
+                    column,
+                    row,
+                    modifiers: KeyModifiers::NONE,
+                });
+            }
+        }
+    };
+    let help_tab = |app: &App| match app.input_mode {
+        InputMode::Help { tab, .. } => Some(tab),
+        _ => None,
+    };
+    let help_open = |app: &App| help_tab(app).is_some();
+
+    click(&mut app, "[i]", 1);
+    assert!(
+        matches!(app.input_mode, InputMode::Import { .. }),
+        "empty dashboard"
+    );
+    click(&mut app, "[Esc] Cancel", 1);
+    add_profiles(&mut app, &["vpn-a"]);
+    app.profile_list_state.select(Some(0));
+    app.handle_key(KeyEvent::new(KeyCode::F(1), KeyModifiers::NONE));
+
+    click(&mut app, "Help", 1);
+    assert!(help_open(&app), "footer hint");
+    click(&mut app, "Roles", 1);
+    assert_eq!(help_tab(&app), Some(HelpTab::Roles), "help tab");
+    click(&mut app, "[Tab] Next tab", 2);
+    assert_eq!(
+        help_tab(&app),
+        Some(HelpTab::Sigils),
+        "a double-click presses once, though the screen changed between its clicks"
+    );
+    click(&mut app, "Quit", 1);
+    assert!(!app.should_quit, "the footer sits behind the help");
+    app.show_toast("Saved".into(), crate::app::state::ToastType::Info);
+    click(&mut app, "Saved", 1);
+    assert!(
+        help_open(&app) && app.toast.is_some(),
+        "over a popup the toast has no Dismiss: Esc closes the popup"
+    );
+    click(&mut app, "[Esc] Close", 1);
+    assert_eq!(app.input_mode, InputMode::Normal, "popup hint");
+    // It focused the panel behind the help; back to the profiles.
+    app.handle_key(KeyEvent::new(KeyCode::F(1), KeyModifiers::NONE));
+
+    app.handle_key(KeyEvent::new(KeyCode::Delete, KeyModifiers::NONE));
+    assert!(matches!(app.input_mode, InputMode::ConfirmDelete { .. }));
+    click(&mut app, "[N] Cancel", 1);
+    assert_eq!(app.input_mode, InputMode::Normal, "dialog choice");
+
+    app.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
+    click(&mut app, "View config", 1);
+    assert!(!app.show_action_menu && app.show_config, "menu row");
+    click(&mut app, "[Esc] Close", 1);
+    assert!(!app.show_config, "the viewer's hint");
+
+    click(&mut app, "[f] why", 1);
+    assert_eq!(app.focused_panel, FocusedPanel::Security, "panel hint");
+    complete_flip(&mut app, FocusedPanel::Security);
+    assert!(app.is_flipped(&FocusedPanel::Security), "and flips it");
+    set_connected(&mut app, "vpn-a");
+    click(&mut app, "[f] apps", 1);
+    assert_eq!(
+        app.focused_panel,
+        FocusedPanel::Chart,
+        "beside the chart's scale"
+    );
+
+    click(&mut app, "[Esc] Dismiss", 1);
+    assert!(app.toast.is_none(), "toast hint");
+}
+
 /// A number key or a click on another profile shows its routes from the top.
 #[test]
 fn choosing_another_profile_shows_its_routes_from_the_top() {
@@ -2990,8 +3139,10 @@ fn with_action(app: &mut App, name: &str, text: Option<&str>) {
 fn a_connect_waiting_for_a_login_shows_the_link_until_it_is_done() {
     let mut app = test_app();
     let link = "Log in to 'work' within 30s: open https://idp.example/device";
+    app.show_config = true;
     with_action(&mut app, "work", Some(link));
     assert!(matches!(&app.input_mode, InputMode::Action { text, .. } if text == link));
+    assert!(!app.show_config, "nothing draws over the link");
 
     with_action(&mut app, "work", None);
     assert!(matches!(app.input_mode, InputMode::Normal));
@@ -3436,7 +3587,9 @@ fn a_long_rename_keeps_its_cursor_on_screen() {
     let name = "a-very-long-company-vpn-profile-name-for-the-frankfurt-region-01";
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
     terminal
-        .draw(|f| crate::ui::overlays::rename::render(f, name, name.chars().count()))
+        .draw(|f| {
+            crate::ui::overlays::rename::render(f, name, name.chars().count());
+        })
         .unwrap();
     let screen: String = terminal
         .backend()
