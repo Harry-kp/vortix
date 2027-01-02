@@ -234,6 +234,13 @@ impl App {
                         };
                         scroll = 0;
                     }
+                    KeyCode::Char(digit @ '1'..='9') => {
+                        let index = usize::from(digit as u8 - b'1');
+                        if let Some(&picked) = crate::app::state::HelpTab::ALL.get(index) {
+                            tab = picked;
+                            scroll = 0;
+                        }
+                    }
                     KeyCode::Down | KeyCode::Char('j') => {
                         scroll = scroll.saturating_add(1).min(max_scroll);
                     }
@@ -467,11 +474,14 @@ impl App {
                 // A click, not a drag: press the button under it, else open
                 // the link under it, if any.
                 let pressed = self.pressed.take();
+                let now = std::time::Instant::now();
+                let double = self
+                    .pressed_at
+                    .is_some_and(|last| now.duration_since(last) < constants::DOUBLE_CLICK);
                 if clicked {
-                    match pressed.filter(|&button| self.button_at(at) == Some(button)) {
-                        // Pressed once: the buttons are stale until the next frame.
+                    match pressed.filter(|&button| !double && self.button_at(at) == Some(button)) {
                         Some((_, key)) => {
-                            self.buttons.clear();
+                            self.pressed_at = Some(now);
                             self.handle_key(key);
                         }
                         None => self.click = Some(at),
@@ -667,11 +677,6 @@ impl crate::app::App {
                 *focused_field = next_auth_field(focused_field, key.code, has_otp_field);
             }
             KeyCode::Enter => {
-                // On SaveCheckbox, toggle the checkbox instead of submitting
-                if *focused_field == AuthField::SaveCheckbox {
-                    *save_credentials = !*save_credentials;
-                    return;
-                }
                 // Require username/password non-empty.
                 if username.is_empty() || password.is_empty() {
                     self.show_toast(

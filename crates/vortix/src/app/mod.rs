@@ -189,6 +189,8 @@ pub struct App {
     /// The button under the last press; the release presses it only if it is
     /// still there, so a popup that opens in between is not answered blind.
     pub(crate) pressed: Option<(Rect, crossterm::event::KeyEvent)>,
+    /// When a click last pressed a button.
+    pub(crate) pressed_at: Option<std::time::Instant>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -264,6 +266,7 @@ impl App {
             click: None,
             buttons: Vec::new(),
             pressed: None,
+            pressed_at: None,
         };
 
         // Select first profile if available
@@ -417,6 +420,7 @@ impl App {
             click: None,
             buttons: Vec::new(),
             pressed: None,
+            pressed_at: None,
         }
     }
 }

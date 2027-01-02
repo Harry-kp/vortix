@@ -28,13 +28,10 @@ pub fn render(frame: &mut Frame, app: &mut App) {
         // Base view
         dashboard::render(frame, app);
 
-        // The toast covers the buttons under it; Esc dismisses it only while no
-        // popup is open.
+        // The toast covers the buttons under it.
         if let Some((area, buttons)) = overlays::toast::render(frame, app) {
             app.buttons.retain(|(button, _)| !button.intersects(area));
-            if app.no_popup_open() {
-                app.buttons.extend(buttons);
-            }
+            app.buttons.extend(buttons);
         }
     });
     if let Some(selection) = app.selection {

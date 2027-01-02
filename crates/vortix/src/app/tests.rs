@@ -1159,11 +1159,50 @@ fn up_from_a_following_log_steps_one_line_from_the_end() {
     assert!(!app.logs_auto_scroll);
 }
 
+/// The credentials dialog says `[Enter] Save`: Enter tries to save from every
+/// field, the save box included, and Space ticks the box.
+#[test]
+fn enter_saves_the_credentials_from_the_save_box() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let mut app = test_app();
+    app.input_mode = InputMode::AuthPrompt {
+        profile_id: crate::profile::ProfileId::new("work"),
+        profile_name: "work".to_string(),
+        username: String::new().into(),
+        username_cursor: 0,
+        password: String::new().into(),
+        password_cursor: 0,
+        otp: String::new().into(),
+        otp_cursor: 0,
+        focused_field: AuthField::SaveCheckbox,
+        save_credentials: true,
+        connect_after: false,
+        static_challenge_prompt: None,
+        reveal_secrets: false,
+    };
+    app.handle_key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE));
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(matches!(
+        app.input_mode,
+        InputMode::AuthPrompt {
+            save_credentials: false,
+            ..
+        }
+    ));
+    assert!(
+        app.toast
+            .as_ref()
+            .is_some_and(|toast| toast.message.contains("required")),
+        "Enter tried to save, and the empty fields stopped it"
+    );
+}
+
 /// Footer hints, dialog choices, popup and panel hints and menu rows are
 /// buttons: a click presses the key they show, once, and an open popup takes
 /// every click.
 #[test]
 fn a_click_presses_the_key_a_button_shows() {
+    use crate::app::state::HelpTab;
     use crossterm::event::{
         KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
     };
@@ -1171,8 +1210,10 @@ fn a_click_presses_the_key_a_button_shows() {
     let mut app = test_app();
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
     // Draws a frame, then clicks where `text` is lowest on screen, `times`
-    // times with no frame between, as a fast double-click arrives.
+    // times with a frame between, as a double-click arrives. Each call is a
+    // new click, not the rest of the last call's double-click.
     let mut click = |app: &mut App, text: &str, times: usize| {
+        app.pressed_at = None;
         terminal.draw(|f| crate::ui::render(f, app)).unwrap();
         let buffer = terminal.backend().buffer();
         let (width, height) = (buffer.area.width, buffer.area.height);
@@ -1187,6 +1228,7 @@ fn a_click_presses_the_key_a_button_shows() {
             })
             .unwrap_or_else(|| panic!("{text} is not on screen"));
         for _ in 0..times {
+            terminal.draw(|f| crate::ui::render(f, app)).unwrap();
             for kind in [
                 MouseEventKind::Down(MouseButton::Left),
                 MouseEventKind::Up(MouseButton::Left),
@@ -1200,7 +1242,11 @@ fn a_click_presses_the_key_a_button_shows() {
             }
         }
     };
-    let help_open = |app: &App| matches!(app.input_mode, InputMode::Help { .. });
+    let help_tab = |app: &App| match app.input_mode {
+        InputMode::Help { tab, .. } => Some(tab),
+        _ => None,
+    };
+    let help_open = |app: &App| help_tab(app).is_some();
 
     click(&mut app, "[i]", 1);
     assert!(
@@ -1214,15 +1260,25 @@ fn a_click_presses_the_key_a_button_shows() {
 
     click(&mut app, "Help", 1);
     assert!(help_open(&app), "footer hint");
+    click(&mut app, "Roles", 1);
+    assert_eq!(help_tab(&app), Some(HelpTab::Roles), "help tab");
+    click(&mut app, "[Tab] Next tab", 2);
+    assert_eq!(
+        help_tab(&app),
+        Some(HelpTab::Sigils),
+        "a double-click presses once, though the screen changed between its clicks"
+    );
     click(&mut app, "Quit", 1);
     assert!(!app.should_quit, "the footer sits behind the help");
     app.show_toast("Saved".into(), crate::app::state::ToastType::Info);
-    click(&mut app, "[Esc] Dismiss", 1);
-    assert!(help_open(&app), "Esc would close the help, not the toast");
-    click(&mut app, "[Esc] Close", 2);
+    click(&mut app, "Saved", 1);
+    assert!(
+        help_open(&app) && app.toast.is_some(),
+        "over a popup the toast has no Dismiss: Esc closes the popup"
+    );
+    click(&mut app, "[Esc] Close", 1);
     assert_eq!(app.input_mode, InputMode::Normal, "popup hint");
-    assert!(app.toast.is_some(), "the second click found no button");
-    // It focused the panel behind the help instead; back to the profiles.
+    // It focused the panel behind the help; back to the profiles.
     app.handle_key(KeyEvent::new(KeyCode::F(1), KeyModifiers::NONE));
 
     app.handle_key(KeyEvent::new(KeyCode::Delete, KeyModifiers::NONE));

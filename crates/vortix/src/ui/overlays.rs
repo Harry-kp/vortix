@@ -193,11 +193,7 @@ pub mod auth {
 
         let inner = block.inner(popup_area);
         frame.render_widget(block, popup_area);
-        let mut buttons = crate::ui::helpers::dialog_hints(frame, popup_area, footer);
-        // On the checkbox Enter ticks it rather than submitting.
-        if *focused_field == AuthField::SaveCheckbox {
-            buttons.retain(|(_, key)| key.code != crossterm::event::KeyCode::Enter);
-        }
+        let buttons = crate::ui::helpers::dialog_hints(frame, popup_area, footer);
 
         // ── Per-row builder ──────────────────────────────────────────────
         //
@@ -1315,7 +1311,7 @@ pub mod help {
 
         let inner = block.inner(overlay);
         frame.render_widget(block, overlay);
-        let buttons = crate::ui::helpers::dialog_hints(
+        let mut buttons = crate::ui::helpers::dialog_hints(
             frame,
             overlay,
             " [Esc] Close  [Tab] Next tab  [↑/↓] Scroll ",
@@ -1332,7 +1328,7 @@ pub mod help {
             ])
             .split(inner);
 
-        render_tab_strip(frame, chunks[0], tab);
+        buttons.extend(render_tab_strip(frame, chunks[0], tab));
         render_divider(frame, chunks[1]);
 
         // Clamp scroll against the ACTUAL content-paragraph height
@@ -1354,8 +1350,13 @@ pub mod help {
     /// Render the browser-style tab strip across the top of the overlay.
     /// Active tab gets accent + BOLD + UNDERLINED; inactive tabs get
     /// muted secondary text. ratatui's `Tabs` widget does the layout +
-    /// separator handling consistently.
-    fn render_tab_strip(frame: &mut Frame, area: Rect, active: HelpTab) {
+    /// separator handling consistently. Returns each tab as a button for
+    /// its number key.
+    fn render_tab_strip(
+        frame: &mut Frame,
+        area: Rect,
+        active: HelpTab,
+    ) -> crate::ui::helpers::Buttons {
         let titles: Vec<Line> = HelpTab::ALL
             .iter()
             .map(|t| Line::from(Span::styled(t.title(), Style::default())))
@@ -1374,6 +1375,24 @@ pub mod help {
                 Style::default().fg(theme::current().nord_polar_night_4),
             ));
         frame.render_widget(tabs, area);
+        // Each tab is padded by a space on both sides; " │ " divides them.
+        let mut x = area.x;
+        HelpTab::ALL
+            .iter()
+            .zip('1'..='9')
+            .map(|(tab, key)| {
+                let width = u16::try_from(tab.title().len()).unwrap_or(0) + 2;
+                let place = Rect {
+                    x,
+                    width,
+                    height: 1,
+                    ..area
+                }
+                .intersection(area);
+                x = x.saturating_add(width + 3);
+                (place, crossterm::event::KeyCode::Char(key).into())
+            })
+            .collect()
     }
 
     fn render_divider(frame: &mut Frame, area: Rect) {
@@ -2140,54 +2159,56 @@ pub mod toast {
     /// Render toast notification (anchored to top-right corner); returns where
     /// it is and its hint as a button.
     pub fn render(frame: &mut Frame, app: &App) -> Option<(Rect, crate::ui::helpers::Buttons)> {
-        if let Some(ref toast) = app.toast {
-            let area = frame.area();
-            let (toast_area, lines) = toast_geometry(area, &toast.message)?;
+        let toast = app.toast.as_ref()?;
+        let area = frame.area();
+        let (toast_area, lines) = toast_geometry(area, &toast.message)?;
 
-            crate::ui::helpers::clear_area(frame, toast_area);
+        crate::ui::helpers::clear_area(frame, toast_area);
 
-            let t = crate::ui::theme::current();
-            let (title, bg_color, border_color) = match toast.toast_type {
-                crate::app::state::ToastType::Info => (" INFO ", t.toast_info, t.toast_info),
-                crate::app::state::ToastType::Success => {
-                    (" SUCCESS ", t.toast_success, t.toast_success)
-                }
-                crate::app::state::ToastType::Warning => {
-                    (" WARNING ", t.toast_warning, t.toast_warning)
-                }
-                crate::app::state::ToastType::Error => (" ERROR ", t.toast_error, t.toast_error),
-            };
+        let t = crate::ui::theme::current();
+        let (title, bg_color, border_color) = match toast.toast_type {
+            crate::app::state::ToastType::Info => (" INFO ", t.toast_info, t.toast_info),
+            crate::app::state::ToastType::Success => {
+                (" SUCCESS ", t.toast_success, t.toast_success)
+            }
+            crate::app::state::ToastType::Warning => {
+                (" WARNING ", t.toast_warning, t.toast_warning)
+            }
+            crate::app::state::ToastType::Error => (" ERROR ", t.toast_error, t.toast_error),
+        };
 
-            let block = Block::default()
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(border_color))
-                .title(Span::styled(
-                    title,
-                    Style::default()
-                        .fg(t.text_dark)
-                        .bg(bg_color)
-                        .add_modifier(Modifier::BOLD),
-                ));
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(border_color))
+            .title(Span::styled(
+                title,
+                Style::default()
+                    .fg(t.text_dark)
+                    .bg(bg_color)
+                    .add_modifier(Modifier::BOLD),
+            ));
 
-            let inner_area = block.inner(toast_area);
-            frame.render_widget(block, toast_area);
-            let buttons = crate::ui::helpers::dialog_hints(frame, toast_area, " [Esc] Dismiss ");
-
-            let vertical_chunks = Layout::vertical([
-                Constraint::Fill(1),
-                Constraint::Length(u16::try_from(lines.len()).unwrap_or(u16::MAX)),
-                Constraint::Fill(1),
-            ])
-            .split(inner_area);
-
-            let paragraph = Paragraph::new(lines.into_iter().map(Line::from).collect::<Vec<_>>())
-                .alignment(Alignment::Center);
-
-            frame.render_widget(paragraph, vertical_chunks[1]);
-            Some((toast_area, buttons))
+        let inner_area = block.inner(toast_area);
+        frame.render_widget(block, toast_area);
+        // Esc closes an open popup first, so the hint shows only without one.
+        let buttons = if app.no_popup_open() {
+            crate::ui::helpers::dialog_hints(frame, toast_area, " [Esc] Dismiss ")
         } else {
-            None
-        }
+            Vec::new()
+        };
+
+        let vertical_chunks = Layout::vertical([
+            Constraint::Fill(1),
+            Constraint::Length(u16::try_from(lines.len()).unwrap_or(u16::MAX)),
+            Constraint::Fill(1),
+        ])
+        .split(inner_area);
+
+        let paragraph = Paragraph::new(lines.into_iter().map(Line::from).collect::<Vec<_>>())
+            .alignment(Alignment::Center);
+
+        frame.render_widget(paragraph, vertical_chunks[1]);
+        Some((toast_area, buttons))
     }
 
     #[cfg(test)]
